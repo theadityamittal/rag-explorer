@@ -1,53 +1,87 @@
 # Sherpa
 
+**A Slack bot that walks new nonprofit volunteers through onboarding.**
+
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/theadityamittal/sherpa/actions/workflows/ci.yml/badge.svg)](https://github.com/theadityamittal/sherpa/actions)
 ![Coverage: 90%+](https://img.shields.io/badge/coverage-90%25%2B-brightgreen.svg)
 
-Slack bot that onboards nonprofit volunteers. Asks intake questions, builds a personalized plan, then walks through it: answering from the org's knowledge base, assigning Slack channels, scheduling Google Calendar meetings. Picks up where it left off across sessions.
+When someone joins the workspace, Sherpa messages them, asks a few questions and builds a plan of 5 to 8 steps. Then it works through the plan with them: it answers questions from the organization's own website, adds them to the right channels and books their orientation meeting. If they stop halfway, it picks up where they left off.
 
-Built as a distributable platform. Any Slack workspace can install it. [Changing the Present](https://changingthepresent.org) is the demo tenant.
+The first version was a bot I built at [Changing the Present](https://changingthepresent.org), where it cut intern onboarding from about five days to two, across 15 interns. Sherpa is that idea rebuilt so that any Slack workspace can install it.
 
-## Install
-
-<a href="https://slack.com/oauth/v2/authorize?client_id=10754698455984.10731248951974&scope=app_mentions:read,channels:manage,channels:read,chat:write,chat:write.public,commands,groups:read,im:history,im:read,im:write,usergroups:read,users:read,users:read.email"><img alt="Add to Slack" height="40" width="139" src="https://platform.slack-edge.com/img/add_to_slack.png" srcset="https://platform.slack-edge.com/img/add_to_slack.png 1x, https://platform.slack-edge.com/img/add_to_slack@2x.png 2x" /></a>
-
-## Why this exists
+## Why I built it
 
 At Changing the Present, I watched the same onboarding happen differently every time depending on who was running it. New volunteers got inconsistent info, team leads repeated themselves constantly, and nobody knew who'd actually finished orientation. This is my attempt to fix that with a bot.
 
-## Highlights
-
-- **Agentic orchestrator**: 5-loop ReAct engine with 5 tool types (search KB, send message, assign channel, calendar event, manage progress) and frozen-step replanning
-- **Dual-LLM routing**: Gemini Flash Lite for reasoning, Flash for generation — keeps inference costs low while preserving response quality
-- **RAG pipeline**: Web scraping, sentence-boundary chunking, Pinecone vector search, and 4-factor confidence scoring (similarity, count, keyword overlap, content length)
-- **7-layer middleware**: Split between handler (5 CPU-only checks, sub-3s for Slack timeout) and worker (input sanitizer, token budget guard)
-- **4-layer cost protection**: Per-turn budget, daily user cap, monthly workspace cap, and an SNS-triggered kill switch that throttles API Gateway on breach
-- **Multi-tenant**: Workspace-isolated DynamoDB single-table design with 11 record types, KMS-encrypted secrets, and namespace-separated vector indices
-- **Dual OAuth**: Slack workspace install + Google Calendar linking with KMS field-level encryption for tokens
-- **Security**: HMAC signature verification, 8 regex injection patterns with 3-strike auto-ban, output validators that block prompt leaks
-- **7-step setup wizard**: Admin state machine with Lambda timeout self-enqueue and LLM fallback guidance
-- **49 source files, 63 test files**, 90%+ coverage enforced in CI, 3-stage pipeline (unit, integration, E2E)
-
 ## How it works
 
-```
-1. Workspace admin installs via "Add to Slack" OAuth flow
-2. Admin provides org website URL, bot scrapes and indexes the knowledge base
-3. New volunteer joins workspace, bot DMs them
-4. Intake questions figure out their role and experience
-5. Bot generates a personalized onboarding plan (5-8 steps)
-6. Walks through the plan conversationally:
-   - Answers questions from the knowledge base (RAG)
-   - Assigns volunteer to the right Slack channels
-   - Creates orientation meeting on Google Calendar
-   - Tracks progress, resumes across sessions
-   - Replans if the conversation goes in a different direction
-7. Completion record saved for audit trail
+```mermaid
+flowchart LR
+    A[Slack] --> B[Handler Lambda]
+    B --> C[SQS FIFO queue]
+    C --> D[Agent Lambda]
+    D --> E[Search: Pinecone]
+    D --> F[Channels: Slack API]
+    D --> G[Meetings: Google Calendar]
+    D --> H[Progress: DynamoDB]
+    D --> A
 ```
 
-## Architecture
+1. An admin installs the bot and gives it the organization's website, which it reads and indexes.
+2. A new volunteer joins, and the bot asks about their role and experience.
+3. It writes a plan, then carries out each step with a small set of tools.
+4. If the conversation changes direction, it replans the steps that are left and keeps the finished ones.
+
+## Decisions worth a look
+
+- **Slack gives you three seconds to reply.** The first Lambda only checks the request and puts it on a queue. The slow work happens in a second one.
+- **Messages from one person stay in order.** The queue is SQS FIFO, ordered per user, and it drops repeated events.
+- **A runaway agent can't run up the bill.** There's a budget per message, a daily limit per person, a monthly limit per workspace, and a switch that turns everything off at $5.
+- **Answers come from the organization's own pages.** Every search gets a confidence score from similarity, number of matches, shared keywords and length, and the bot is told to say so when it isn't sure.
+- **Workspaces never see each other's data.** Each has its own space in the database and the search index, and its tokens are encrypted with KMS.
+- **Two models share the work.** Gemini Flash Lite decides what to do next, and Gemini Flash writes the reply.
+
+It costs about $1 to $3 a month to run.
+
+## Built with
+
+Python 3.12, AWS Lambda, SQS FIFO, DynamoDB, KMS, AWS SAM, Google Gemini, Pinecone, Slack API, Google Calendar API, GitHub Actions. CI fails if test coverage drops below 90%.
+
+## Run it yourself
+
+```bash
+# Install
+pip install -e ".[dev]"
+
+# Run tests (TDD, 90%+ coverage enforced)
+pytest
+
+# Lint + format + type check
+ruff check src/ tests/
+ruff format --check src/ tests/
+mypy src/
+
+# Pre-commit (runs all of the above + sam validate)
+pre-commit run --all-files
+
+# SAM build + validate
+sam build
+sam validate --template infra/template.yaml --lint
+
+# Deploy (requires AWS credentials with deploy-policy.json)
+sam deploy
+```
+
+To add the hosted bot to a Slack workspace:
+
+<a href="https://slack.com/oauth/v2/authorize?client_id=10754698455984.10731248951974&scope=app_mentions:read,channels:manage,channels:read,chat:write,chat:write.public,commands,groups:read,im:history,im:read,im:write,usergroups:read,users:read,users:read.email"><img alt="Add to Slack" height="40" width="139" src="https://platform.slack-edge.com/img/add_to_slack.png" srcset="https://platform.slack-edge.com/img/add_to_slack.png 1x, https://platform.slack-edge.com/img/add_to_slack@2x.png 2x" /></a>
+
+## Details
+
+<details>
+<summary><b>Architecture</b></summary>
 
 ```
                          ┌──────────────────────────────┐
@@ -151,7 +185,10 @@ Layer 3: Workspace monthly cap ($5)     <- protects the AWS bill
   + AWS Budget ($5) + Kill Switch       <- shuts everything down
 ```
 
-## Tech stack
+</details>
+
+<details>
+<summary><b>Tech stack</b></summary>
 
 | Layer | Technology |
 |---|---|
@@ -169,7 +206,10 @@ Layer 3: Workspace monthly cap ($5)     <- protects the AWS bill
 | Testing | pytest, moto, TDD, 90%+ coverage gate |
 | Linting | ruff, mypy, pre-commit hooks |
 
-### What it costs to run
+</details>
+
+<details>
+<summary><b>What it costs to run</b></summary>
 
 | Component | Cost |
 |---|---|
@@ -181,7 +221,40 @@ Layer 3: Workspace monthly cap ($5)     <- protects the AWS bill
 
 If somehow it hits $5/month, AWS Budgets fires an SNS alarm and the Kill Switch Lambda throttles API Gateway to zero.
 
-## Project structure
+</details>
+
+<details>
+<summary><b>Database design</b></summary>
+
+| pk | sk | What it stores | TTL |
+|---|---|---|---|
+| `WORKSPACE#{id}` | `CONFIG` | Org name, bot_user_id, channel mappings, calendar_enabled | -- |
+| `WORKSPACE#{id}` | `SECRETS` | KMS-encrypted bot_token, signing_secret | -- |
+| `WORKSPACE#{id}` | `SETUP` | Setup state machine step, admin_user_id | -- |
+| `WORKSPACE#{id}` | `PLAN#{user_id}` | Active onboarding plan + conversation context | 90 days |
+| `WORKSPACE#{id}` | `COMPLETED#{user_id}` | Completion record (kept forever for audit) | Never |
+| `WORKSPACE#{id}` | `USAGE#{user_id}#{date}` | Per-user daily turn count | 7 days |
+| `WORKSPACE#{id}` | `USAGE#{yyyy-mm}` | Per-workspace monthly estimated cost | 30 days |
+| `WORKSPACE#{id}` | `LOCK#{user_id}` | Processing lock (prevents duplicate work) | 15 seconds |
+| `WORKSPACE#{id}` | `OAUTH#GOOGLE#{user_id}` | Google Calendar refresh tokens | 90 days |
+| `SYSTEM` | `KILL_SWITCH` | Global kill switch flag | -- |
+| `SECURITY` | `INJECTION#{ts}` | Logged injection attempts | 90 days |
+
+</details>
+
+<details>
+<summary><b>Security</b></summary>
+
+Every request gets its Slack signature verified (HMAC-SHA256). Prompt injection attempts are caught by regex patterns in the Input Sanitizer middleware and logged to DynamoDB; after 3 strikes the bot silently stops responding to that user. On the output side, a validator blocks responses that leak the system prompt or break persona.
+
+Tool calls are validated against an allowlist with parameter constraints and per-turn limits. Each Lambda function has its own least-privilege IAM role. App secrets live in Secrets Manager (1 consolidated secret); per-workspace bot tokens are KMS-encrypted in DynamoDB. DynamoDB is encrypted at rest.
+
+There's no VPC. Every external service (Slack, Pinecone, Google Calendar) talks over HTTPS with API keys or OAuth. Adding a VPC would mean a NAT Gateway at $32/month just so Lambda can reach the internet, which buys nothing here.
+
+</details>
+
+<details>
+<summary><b>Project structure</b></summary>
 
 ```
 sherpa/
@@ -252,62 +325,18 @@ sherpa/
 └── pyproject.toml
 ```
 
-## DynamoDB single-table design
+</details>
 
-| pk | sk | What it stores | TTL |
-|---|---|---|---|
-| `WORKSPACE#{id}` | `CONFIG` | Org name, bot_user_id, channel mappings, calendar_enabled | -- |
-| `WORKSPACE#{id}` | `SECRETS` | KMS-encrypted bot_token, signing_secret | -- |
-| `WORKSPACE#{id}` | `SETUP` | Setup state machine step, admin_user_id | -- |
-| `WORKSPACE#{id}` | `PLAN#{user_id}` | Active onboarding plan + conversation context | 90 days |
-| `WORKSPACE#{id}` | `COMPLETED#{user_id}` | Completion record (kept forever for audit) | Never |
-| `WORKSPACE#{id}` | `USAGE#{user_id}#{date}` | Per-user daily turn count | 7 days |
-| `WORKSPACE#{id}` | `USAGE#{yyyy-mm}` | Per-workspace monthly estimated cost | 30 days |
-| `WORKSPACE#{id}` | `LOCK#{user_id}` | Processing lock (prevents duplicate work) | 15 seconds |
-| `WORKSPACE#{id}` | `OAUTH#GOOGLE#{user_id}` | Google Calendar refresh tokens | 90 days |
-| `SYSTEM` | `KILL_SWITCH` | Global kill switch flag | -- |
-| `SECURITY` | `INJECTION#{ts}` | Logged injection attempts | 90 days |
-
-## Security
-
-Every request gets its Slack signature verified (HMAC-SHA256). Prompt injection attempts are caught by regex patterns in the Input Sanitizer middleware and logged to DynamoDB; after 3 strikes the bot silently stops responding to that user. On the output side, a validator blocks responses that leak the system prompt or break persona.
-
-Tool calls are validated against an allowlist with parameter constraints and per-turn limits. Each Lambda function has its own least-privilege IAM role. App secrets live in Secrets Manager (1 consolidated secret); per-workspace bot tokens are KMS-encrypted in DynamoDB. DynamoDB is encrypted at rest.
-
-There's no VPC. Every external service (Slack, Pinecone, Google Calendar) talks over HTTPS with API keys or OAuth. Adding a VPC would mean a NAT Gateway at $32/month just so Lambda can reach the internet, which buys nothing here.
-
-## Development
-
-```bash
-# Install
-pip install -e ".[dev]"
-
-# Run tests (TDD, 90%+ coverage enforced)
-pytest
-
-# Lint + format + type check
-ruff check src/ tests/
-ruff format --check src/ tests/
-mypy src/
-
-# Pre-commit (runs all of the above + sam validate)
-pre-commit run --all-files
-
-# SAM build + validate
-sam build
-sam validate --template infra/template.yaml --lint
-
-# Deploy (requires AWS credentials with deploy-policy.json)
-sam deploy
-```
-
-## CI/CD
+<details>
+<summary><b>CI/CD</b></summary>
 
 GitHub Actions runs on every push and PR. The orchestrator workflow (`ci.yml`) calls four reusable workflows in parallel: unit tests with coverage gate, integration tests, lint/format/type check with SAM validation. Merges to `main` trigger a SAM deploy via OIDC followed by end-to-end tests, but only if you've set the `DEPLOY_ENABLED` repo variable (so it won't surprise you).
 
+</details>
+
 ## Author
 
-Aditya Mittal - [theadityamittal@gmail.com](mailto:theadityamittal@gmail.com)
+[Aditya Mittal](https://www.adityamittal.live/)
 
 ## License
 
