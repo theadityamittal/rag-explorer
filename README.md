@@ -15,7 +15,7 @@ Built as a distributable platform. Any Slack workspace can install it. [Changing
 
 ## Why this exists
 
-I volunteered at Changing the Present and watched the same onboarding happen differently every time depending on who was running it. New volunteers got inconsistent info, team leads repeated themselves constantly, and nobody knew who'd actually finished orientation. This is my attempt to fix that with a bot.
+At Changing the Present, I watched the same onboarding happen differently every time depending on who was running it. New volunteers got inconsistent info, team leads repeated themselves constantly, and nobody knew who'd actually finished orientation. This is my attempt to fix that with a bot.
 
 ## Highlights
 
