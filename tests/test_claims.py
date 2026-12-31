@@ -162,6 +162,16 @@ def test_nothing_goes_out_unchecked(
     assert sum("library's lot" in t for t in said) == 1  # tried again, said once
 
 
+def test_the_first_answer_is_checked_when_the_second_look_is_empty(
+    shelf: World,
+) -> None:
+    _booked(shelf)
+    shelf.ai.brain = lambda _: say(LIE)
+    shelf.ai.fail("ok", "empty")  # nothing to add, so the first answer is used
+    answer = shelf.ask("UANA", "Can you cancel my orientation?").text
+    assert "I haven't cancelled your orientation" in answer
+
+
 def test_an_unreadable_check_is_asked_again(shelf: World) -> None:
     shelf.onboard("UANA", "Ana")
     shelf.ai.brain = lambda _: say("Hello there")

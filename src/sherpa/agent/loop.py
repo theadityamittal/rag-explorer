@@ -143,12 +143,14 @@ class Agent:
                         {"role": "user", "content": LOOK_AGAIN},
                     ]
                     continue
-                untrue = self._untrue_claims(turn, text, said) if reply.text else []
+                untrue = self._untrue_claims(turn, text, said)
                 if untrue and use_tools and not doubted:
                     # It says something was done that wasn't. It gets one more try
                     doubted = untrue
                     exchange += [
-                        reply.as_message(),
+                        reply.as_message()
+                        if reply.text
+                        else {"role": "assistant", "content": said},
                         {
                             "role": "user",
                             "content": claims.ask_again(untrue, set(offered)),
@@ -180,6 +182,8 @@ class Agent:
         raise AssertionError("the last round always answers")
 
     def _untrue_claims(self, turn: Turn, message: str, said: str) -> list[int]:
+        if said == checks.EMPTY:
+            return []
         # If the model fails here, the message is tried again, as at any other point
         found, reply = claims.claimed(self._model, message, said)
         if found is None:  # an answer to something else, or none at all
