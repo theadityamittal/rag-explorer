@@ -80,6 +80,7 @@ Who may do what:
 | Crash or error mid-message | a late answer, no repeated action | if a tool that changes something has run, the retry writes its answer from the saved results and calls no more tools; if the reply was written, it only sends it |
 | Three failures | "something went wrong, please send it again" | row marked failed, listed in the weekly summary |
 | Model slow, down or out of quota | an answer from the backup, if a coordinator allowed one; otherwise the same | a time limit, the client's retries, then the inbox's. After a failure the first model rests for a minute, so each message doesn't wait for the same timeout |
+| The model writes a tool call nobody can read | a slightly later answer | it's asked again, three times at most, then answers without tools. A call that can't be read never ran, and what ran before stays in the conversation, so nothing is done twice |
 | Prompt too long for a local model | "something went wrong", and why in the log | Ollama is told how much room to make and to refuse what doesn't fit. Its default cuts the start off silently, which is where the rules are |
 | Computer off for a while | answers after it is back | on every new connection and once a day, read each conversation since the last look, and greet members who joined meanwhile. Late reminders say they're late |
 | First start in a workspace with members | nobody is messaged | everyone already there is recorded as existing |
@@ -99,7 +100,7 @@ Worked example, quiet volunteer: Ana was last active Friday at 4 PM. The first c
 ## What building it changed
 
 - **The catch-up mark moved.** It was the last message seen, so a lost message followed by one that arrived was never found. Now it's the time of the last complete look, with ten minutes of overlap.
-- **A 35B model lied about its own work.** It said twice in 48 situations that it had cancelled something, with no tool called. A list of phrases to look for would need every language, so the model is asked one narrow question about its own reply, and code judges the answer. If the check itself fails, the reply still goes out.
+- **A 35B model lied about its own work.** It said twice in 48 situations that it had cancelled something, with no tool called. A list of phrases to look for would need every language, so the model is asked one narrow question about its own reply, and code judges the answer.
 - **Slack's library retried posts by itself.** When an answer got lost, that sent a message twice. Only refusals for speed are retried now, and the rest is checked in Slack first.
 - **Models played the people.** Two rounds with AI agents as volunteers, coordinator and model found about twenty problems that scripted tests had passed: steps not ticking after a booking, a check-in in English to a Spanish speaker, a volunteer's name in an answer kept for everyone.
 - **A small local model answered without looking.** It got none of eight handbook questions right, and made up a car park. Searching before the model speaks brought it to seven.
