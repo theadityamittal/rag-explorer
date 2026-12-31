@@ -10,6 +10,7 @@ import json
 import re
 from typing import Any
 
+from sherpa.agent.claims import CHECK
 from sherpa.ai.model import Reply, ToolCall
 
 Script = list[Reply]
@@ -99,6 +100,8 @@ class ScriptedModel:
     def reply(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> Reply:
+        if messages[0]["content"] == CHECK:
+            return Reply("0")  # everything it claims in the script is done
         self.asked.append({"messages": messages, "tools": tools})
         return self._replies.pop(0)
 

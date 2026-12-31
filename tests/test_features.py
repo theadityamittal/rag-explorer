@@ -264,9 +264,9 @@ def test_a_name_never_gets_into_a_saved_answer(shelf: World) -> None:
     ],
 )
 def test_names_are_told_from_words(words: str, is_named: bool) -> None:
-    from sherpa.slack.app import _names
+    from sherpa.personal import has_name
 
-    assert _names("Ana Garcia Will", words) == is_named
+    assert has_name("Ana Garcia Will", words) == is_named
 
 
 def test_an_answer_stays_private_unless_shared(shelf: World) -> None:

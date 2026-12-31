@@ -8,13 +8,13 @@ the event is saved, never before.
 from __future__ import annotations
 
 import logging
-import re
 from typing import TYPE_CHECKING, Any
 
 from slack_bolt import App
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from sherpa.jobs import CARRY_ON
+from sherpa.personal import has_name
 from sherpa.report import as_rows
 from sherpa.slack import views
 from sherpa.slack.events import mention_job, message_job
@@ -249,7 +249,7 @@ def build_app(
                     ("question", saved_as),
                     ("saved_answer", saved_answer or answer),
                 )
-                if _names(f"{asker.name} {asker.real_name}", words)
+                if has_name(f"{asker.name} {asker.real_name}", words)
             }
             if errors:
                 ack(response_action="errors", errors=errors)
@@ -275,26 +275,6 @@ def build_app(
         logger.error("A listener failed", exc_info=error)
 
     return app
-
-
-# Names that are also everyday words. These count only with a capital in mid-sentence
-_ALSO_WORDS = frozenset(
-    "will may mark grace hope joy faith art rose bill sue pat rob chance dawn summer "
-    "april june august guy drew gene jack max ray sky star sunny van an my so do".split()
-)
-
-
-def _names(name: str, words: str) -> bool:
-    """Whether someone's name is in a text, as a word of its own."""
-    for part in set(name.split()):
-        if len(part) < 2:
-            continue
-        if part.casefold() in _ALSO_WORDS:
-            if re.search(rf"(?<![.!?:] )(?<!^)\b{re.escape(part.title())}\b", words):
-                return True
-        elif re.search(rf"\b{re.escape(part)}\b", words, re.IGNORECASE):
-            return True
-    return False
 
 
 def _open(client: WebClient, body: Body, view: Body) -> None:

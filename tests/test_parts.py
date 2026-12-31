@@ -13,6 +13,7 @@ import pytest
 
 from sherpa import cli, evals, planning
 from sherpa.agent import checks
+from sherpa.agent.claims import CHECK
 from sherpa.ai.model import Reply, ToolCall
 from sherpa.calendar_file import calendar_file, google_calendar_link
 from sherpa.clock import is_office_hours, spoken, working_days_between, zone
@@ -325,7 +326,11 @@ class _Model:
         self.replies = list(replies)
         self.offered: set[str] = set()
 
-    def reply(self, _: object, tools: list[dict[str, Any]]) -> Reply:
+    def reply(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> Reply:
+        if messages[0]["content"] == CHECK:
+            return Reply("0")
         self.offered |= {t["function"]["name"] for t in tools}
         return self.replies.pop(0) if self.replies else Reply(text="Hello.")
 
@@ -450,7 +455,7 @@ def test_the_trace_has_no_message_text(
     shelf.ask("UANA", "Where can I park my purple van?")
     assert _command(shelf, monkeypatch, "trace", "3") == 0
     out = capsys.readouterr().out
-    assert "search_handbook: 1 passages" in out and "2 model calls" in out
+    assert "search_handbook: 1 passages" in out and "3 model calls" in out
     assert "purple" not in out
 
 

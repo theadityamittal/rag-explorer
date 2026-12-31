@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import Field
 
 from sherpa.agent.tools.base import Arguments, Tool, ToolError, Turn
+from sherpa.personal import has_name, private_words
 from sherpa.slack import views
 
 MAX_OPEN_QUESTIONS = 5
@@ -84,6 +85,34 @@ class AskCoordinator(Tool):
             and turn.setup.coordinator_id != turn.person.user_id
         )
 
+    def second_thoughts(self, turn: Turn, arguments: AskArguments) -> str:
+        """Have the model leave out what's private, or the volunteer agree to it."""
+        private = private_words(arguments.question)
+        found = [f"'{word}'" for word in private]
+        if has_name(turn.person.name, arguments.question):
+            found.insert(0, "their name, which is added anyway")
+        if found and self.name not in turn.warned:
+            turn.warned.add(self.name)
+            return (
+                f"Not sent yet. It has {' and '.join(found)} in it. Ask only what the "
+                "coordinator needs to know, the way the volunteer would ask it, like "
+                "'Could I do this sitting down?'"
+            )
+        if not private:  # a name by itself does no harm
+            return ""
+        said = [
+            m["content"]
+            for m in turn.store.recent_messages(turn.person.user_id)
+            if m["role"] == "assistant"
+        ]
+        if said and set(private) <= set(private_words(said[-1])):
+            return ""  # they read it in the last reply and wrote back
+        return (
+            f"Not sent. A private detail ({', '.join(private)}) only goes to a "
+            "coordinator if they agree. Show them the question word for word and ask "
+            "whether you may send it like that."
+        )
+
     def run(self, turn: Turn, arguments: AskArguments) -> dict[str, Any]:
         waiting = turn.store.open_questions(turn.person.user_id)
         if len(waiting) >= MAX_OPEN_QUESTIONS:
@@ -103,5 +132,6 @@ class AskCoordinator(Tool):
         return {
             "sent_to": "a coordinator",
             "question": question.text,
-            "note": "The answer will reach them in this conversation as soon as there is one.",
+            "note": "The answer will reach them in this conversation as soon as there "
+            "is one. What you sent is shown under your reply, so don't repeat it.",
         }

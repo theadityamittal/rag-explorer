@@ -57,6 +57,7 @@ class Turn:
     is_private: bool = True  # a direct message, not a channel
     is_coordinator: bool = False
     passages: dict[int, Passage] = field(default_factory=dict)
+    warned: set[str] = field(default_factory=set)  # tools that sent the model back
 
     def cite(self, passage: Passage) -> int:
         """Give a passage a number the model can point to."""
@@ -100,6 +101,10 @@ class Tool(ABC):
                 "parameters": parameters,
             },
         }
+
+    def second_thoughts(self, turn: Turn, arguments: Any) -> str:  # noqa: ARG002
+        """Why this shouldn't run as it is, in words for the model. Empty if it may."""
+        return ""
 
     @abstractmethod
     def run(self, turn: Turn, arguments: Any) -> dict[str, Any]:

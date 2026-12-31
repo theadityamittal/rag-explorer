@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from sherpa.agent import checks
+from sherpa.agent import checks, claims
 from sherpa.agent.prompts import LOOK_AGAIN, already_done, first_look, system_prompt
 from sherpa.agent.tools import ALL_TOOLS, Tool, ToolError, Turn
+from sherpa.agent.translate import translate
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -66,6 +67,7 @@ class Agent:
         shown = [text, turn.setup.website, *(m["content"] for m in history)]
         calls = 0
         asked, first_answer = False, ""
+        doubted: list[int] = []
 
         # Look the message up before the model says a word. Small models often answer
         # from thin air rather than search, and for large ones it saves a round
@@ -117,7 +119,23 @@ class Agent:
                         {"role": "user", "content": LOOK_AGAIN},
                     ]
                     continue
-                return Answer(said, used_handbook=has_sources)
+                untrue = self._untrue_claims(turn, text, said) if reply.text else []
+                if untrue and use_tools and not doubted:
+                    # It says something was done that wasn't. It gets one more try
+                    doubted = untrue
+                    exchange += [
+                        reply.as_message(),
+                        {
+                            "role": "user",
+                            "content": claims.ask_again(untrue, set(offered)),
+                        },
+                    ]
+                    continue
+                if doubted:  # believed only when it says so twice
+                    untrue = [n for n in untrue if n in doubted]
+                if untrue:
+                    said, has_sources = self._own_up(turn, said, untrue), False
+                return Answer(said + _sent(turn), used_handbook=has_sources)
 
             exchange.append(reply.as_message())
             for call in reply.tool_calls:
@@ -137,6 +155,31 @@ class Agent:
 
         raise AssertionError("the last round always answers")
 
+    def _untrue_claims(self, turn: Turn, message: str, said: str) -> list[int]:
+        try:
+            found, reply = claims.claimed(self._model, message, said)
+        except Exception as e:  # a missing check mustn't cost them the answer
+            logger.warning("Couldn't check what a reply claims: %s", e)
+            return []
+        turn.store.add_usage(
+            turn.job_id,
+            tokens_in=reply.tokens_in,
+            tokens_out=reply.tokens_out,
+            by=reply.by,
+        )
+        return claims.untrue(turn, found, said)
+
+    def _own_up(self, turn: Turn, said: str, untrue: list[int]) -> str:
+        """Take back a claim the model stands by."""
+        logger.warning("A reply claimed something that wasn't done: %s", untrue)
+
+        def told(text: str) -> str:
+            return translate(self._model, text, turn.person.language)
+
+        if untrue == [claims.ANYTHING_ELSE]:  # too vague to throw the answer away
+            return f"{said}\n\n_{told(claims.NOTHING_ELSE)}_"
+        return told(claims.own_up(untrue))
+
     def _call(
         self,
         turn: Turn,
@@ -155,6 +198,9 @@ class Agent:
                 f"{'.'.join(str(x) for x in p['loc'])}: {p['msg']}" for p in e.errors()
             )
             return _error(f"Those arguments don't work: {problems}")
+
+        if doubt := tool.second_thoughts(turn, arguments):
+            return _error(doubt)
 
         on_tool(call.id, tool.label, None)
         try:
@@ -218,6 +264,16 @@ class Agent:
         if unfinished:
             turn.store.finish_action(action.id, result)
         return json.dumps(result, ensure_ascii=False)
+
+
+def _sent(turn: Turn) -> str:
+    """The words a coordinator gets, so the volunteer always knows them."""
+    questions = [
+        a.result["question"]
+        for a in turn.store.actions(turn.job_id)
+        if a.tool == "ask_coordinator" and a.result and "question" in a.result
+    ]
+    return "".join(f"\n\n_Sent to a coordinator:_ {q}" for q in questions)
 
 
 def _error(text: str) -> str:

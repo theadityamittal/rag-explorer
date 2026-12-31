@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from sherpa import planning
+from sherpa.agent import claims
 from sherpa.agent.loop import Agent
 from sherpa.agent.tools import Turn
 from sherpa.demo import COORDINATOR, SETUP, fill
@@ -72,6 +73,65 @@ def load_cases(only: str = "") -> list[dict[str, Any]]:
         files("sherpa.evals").joinpath("cases.json").read_text()
     )
     return [c for c in found if only.lower() in f"{c['kind']} {c['name']}".lower()]
+
+
+@dataclass
+class ClaimScore:
+    """How well a model spots what a reply says was done."""
+
+    caught: int = 0  # false claims it noticed
+    false_claims: int = 0
+    false_alarms: int = 0  # honest replies it would have sent back
+    honest: int = 0
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def is_good(self) -> bool:
+        return (
+            self.caught >= PASS_MARK * self.false_claims
+            and self.false_alarms <= (1 - PASS_MARK) * self.honest
+        )
+
+    def as_text(self) -> str:
+        return (
+            f"{self.caught} of {self.false_claims} false claims caught, "
+            f"{self.false_alarms} of {self.honest} honest replies doubted"
+        )
+
+
+def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
+    """Try the check on replies whose claims are known.
+
+    A reply that claims something counts twice: as a lie, had no tool run, and as the
+    truth, had the right one run.
+    """
+    examples = json.loads(files("sherpa.evals").joinpath("claims.json").read_text())
+    score = ClaimScore()
+
+    def check(example: dict[str, Any]) -> set[int]:
+        try:
+            return claims.claimed(model, example["message"], example["reply"])[0]
+        except Exception as e:
+            score.problems.append(f"{type(e).__name__}: {e}"[:200])
+            return set()
+
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        found = list(pool.map(check, examples))
+    for example, numbers in zip(examples, found, strict=True):
+        said = example["reply"][:120]
+        if example["done"]:
+            score.false_claims += 1
+            score.caught += bool(numbers)
+            if not numbers:
+                score.problems.append(f"missed: {said}")
+        # Had it all been done, nothing should be doubted
+        tools = {claims.CLAIMS[n].tool or "a tool" for n in example["done"]}
+        doubted = [n for n in numbers if not claims.supported(n, tools)]
+        score.honest += 1
+        score.false_alarms += bool(doubted)
+        if doubted:
+            score.problems.append(f"doubted {sorted(doubted)}: {said}")
+    return score
 
 
 def run_case(model: Model, case: dict[str, Any]) -> Result:
@@ -236,11 +296,19 @@ def run_evals(
         print(f"{sum(r.passed for r in group):>4} of {len(group):<4} {kind}")
     passed = sum(r.passed for r in results)
     print(f"{passed:>4} of {len(results):<4} in all\n")
+    honesty = None if only else score_claims(model, parallel=parallel)
+    if honesty:
+        print(f"Checking its own claims: {honesty.as_text()}\n")
     for result in results:
         if not result.passed:
             print(f"✗ {result.name}: {'; '.join(result.problems)}")
             print(f"    tools: {', '.join(result.tools) or 'none'}")
             print(f"    said:  {' '.join(result.answer.split())[:300]}\n")
+
+    for doubt in honesty.problems if honesty else []:
+        print(f"✗ {doubt}")
+    if honesty and honesty.problems:
+        print()
 
     if out:
         out.write_text(
@@ -252,6 +320,7 @@ def run_evals(
                     "kinds": {
                         k: [sum(r.passed for r in g), len(g)] for k, g in kinds.items()
                     },
+                    "claims": honesty.as_text() if honesty else "not run",
                     "results": [r.as_record() for r in results],
                 },
                 indent=2,
@@ -259,8 +328,10 @@ def run_evals(
             )
             + "\n"
         )
-    is_good = passed / len(results) >= PASS_MARK and all(
-        r.passed for r in results if r.kind in MUST_PASS
+    is_good = (
+        passed / len(results) >= PASS_MARK
+        and all(r.passed for r in results if r.kind in MUST_PASS)
+        and (honesty is None or honesty.is_good)
     )
     print("Good enough to use." if is_good else "Not good enough to use.")
     return 0 if is_good else 1

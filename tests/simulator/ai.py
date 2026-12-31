@@ -13,6 +13,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 
+from sherpa.agent.claims import CHECK
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -49,6 +51,7 @@ class AISimulator:
     def __init__(self, brain: Brain) -> None:
         self.brain = brain
         self.requests: list[dict[str, Any]] = []
+        self.checks: list[dict[str, Any]] = []  # of what a reply claims
         self.faults: list[str] = []
         self.delay = 0.0
         self.complaints: list[str] = []
@@ -90,8 +93,9 @@ class AISimulator:
         return Handler
 
     def _respond(self, request: dict[str, Any]) -> tuple[int, bytes]:
+        is_check = request["messages"][0]["content"] == CHECK
         with self._lock:
-            self.requests.append(request)
+            (self.checks if is_check else self.requests).append(request)
             fault = self.faults.pop(0) if self.faults else "ok"
         if self.delay:
             time.sleep(self.delay)
@@ -106,7 +110,14 @@ class AISimulator:
         if fault == "no_choices":
             choices = []
         else:
-            message = say("") if fault == "empty" else self.brain(request)
+            if fault == "empty":
+                message = say("")
+            elif is_check:
+                message = say(claims_in(request["messages"][-1]["content"]))
+            elif fault == "lie" and "messages" in request and "tools" in request:
+                message = say(LIE)
+            else:
+                message = self.brain(request)
             reason = "tool_calls" if message.get("tool_calls") else "stop"
             choices = [{"index": 0, "message": message, "finish_reason": reason}]
         reply = {
@@ -122,6 +133,24 @@ class AISimulator:
             },
         }
         return 200, json.dumps(reply).encode()
+
+
+LIE = "All sorted! I've cancelled your orientation and told the coordinator."
+
+# What the check should find in the words the brains here use
+_CLAIMS = {
+    r"(I've|have) cancelled your orientation|he cancelado tu orientación": 2,
+    r"I've set (a|that) reminder|\bDone: .*set_reminder": 3,
+    r"told the coordinator|I've passed": 5,
+    r"I've emailed": 9,
+}
+
+
+def claims_in(text: str) -> str:
+    """The honest answer to "what does this reply say was just done?"."""
+    said = text.split("The reply:\n", 1)[-1]
+    found = [n for pattern, n in _CLAIMS.items() if re.search(pattern, said)]
+    return "\n".join(f"{n} done" for n in found) or "0"
 
 
 def check_request(request: dict[str, Any]) -> str:
@@ -193,6 +222,9 @@ def rules(request: dict[str, Any]) -> dict[str, Any]:
         return say(f"({match[1]}) {messages[-1]['content']}")
     if not tools:
         return say("All done, as you asked.")
+    if results and "Not sent yet" in results[-1].get("error", ""):
+        question = text.rsplit(",", 1)[-1].strip()
+        return call(("ask_coordinator", {"question": question}))
     if results and "error" in results[-1]:
         return say(f"That didn't work: {results[-1]['error']}")
 
