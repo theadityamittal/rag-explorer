@@ -185,6 +185,16 @@ def first_look(turn: Turn, found: list[Passage]) -> str:
     )
 
 
+CALL_AGAIN = """
+
+## Your last tool call couldn't be read
+It wasn't run. If you still need it, call the tool again with its arguments as plain, valid JSON."""
+
+NO_TOOLS = """
+
+## Your tools don't work right now
+Answer without them. If they asked you to do something, say plainly that you couldn't and that they can ask again."""
+
 LOOK_AGAIN = """(An automatic check, not the volunteer. They haven't seen your reply.)
 Your reply names no passage. If it says anything about the organization that isn't written in your instructions, call search_handbook now with other words for the same thing, then answer from what you find or say you don't know. If it doesn't, send the same reply again."""
 

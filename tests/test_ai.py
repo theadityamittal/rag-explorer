@@ -14,7 +14,7 @@ import pytest
 from sherpa.agent.tools import ALL_TOOLS, Tool
 from sherpa.ai import AIError, Reply, ToolCall, ai_model, backup_choice, first_choice
 from sherpa.ai.backup import REST, WithBackup
-from sherpa.ai.model import for_model
+from sherpa.ai.model import UnreadableCallError, for_model, without_thinking
 from sherpa.evals import load_cases, run_case
 from sherpa.settings import Settings
 from tests.simulator.ai import AISimulator, call, rules, say
@@ -176,6 +176,54 @@ def test_ollama_uses_tools_and_makes_room(ollama: OllamaSimulator) -> None:
         "tool_name": "look_up",
         "content": "{}",
     }
+
+
+@pytest.mark.parametrize(
+    ("written", "meant"),
+    [
+        ("<think>Hm, parking.</think>Behind the library.", "Behind the library."),
+        ("Behind it.</think>\n\nBehind the library.", "Behind the library."),
+        ("Behind the library.</think>", "Behind the library."),
+        ("Behind the library.<think>Was that right", "Behind the library."),
+        ("<Thinking>\nHm\n</Thinking>\nYes.", "Yes."),
+        ("<think>only thoughts", ""),
+        ("I think </b> is a tag.", "I think </b> is a tag."),
+    ],
+)
+def test_thinking_stays_out_of_replies(written: str, meant: str) -> None:
+    assert without_thinking(written) == meant
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "invalid Inkling2 tool call: invalid character ':' after array element",
+        "error parsing tool call: raw='{', err=unexpected end of JSON input",
+    ],
+)
+def test_an_unreadable_tool_call_can_be_asked_again(
+    ollama: OllamaSimulator, problem: str
+) -> None:
+    model = ai_model(settings(ai_base_url=ollama.url, ai_model="inkling"))
+    ollama.answers = [(500, {"error": problem}), (400, {"error": "no tool support"})]
+    with pytest.raises(UnreadableCallError):
+        model.reply([{"role": "user", "content": "Hi"}], [TOOL])
+    with pytest.raises(AIError) as other:
+        model.reply([{"role": "user", "content": "Hi"}], [TOOL])
+    assert not isinstance(other.value, UnreadableCallError)
+
+
+def test_the_backup_is_left_alone_over_an_unreadable_call() -> None:
+    class Clumsy:
+        def reply(self, *_: object) -> Reply:
+            raise UnreadableCallError("?")
+
+    class Backup:
+        def reply(self, *_: object) -> Reply:
+            raise AssertionError("not needed")
+
+    with pytest.raises(UnreadableCallError):
+        WithBackup(Clumsy(), Backup(), is_allowed=lambda: True).reply([], [])
 
 
 def test_ollama_problems_are_explained(ollama: OllamaSimulator) -> None:

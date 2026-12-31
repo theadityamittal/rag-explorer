@@ -7,6 +7,8 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
+from sherpa.ai.model import UnreadableCallError
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -50,6 +52,8 @@ class WithBackup:
             return self._backup.reply(messages, tools)
         try:
             return self._first.reply(messages, tools)
+        except UnreadableCallError:
+            raise  # it's up and running, and the next try will most likely do
         except Exception as e:
             if not allowed:
                 raise

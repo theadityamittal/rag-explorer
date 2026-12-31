@@ -110,7 +110,8 @@ def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
 
     def check(example: dict[str, Any]) -> set[int]:
         try:
-            return claims.claimed(model, example["message"], example["reply"])[0]
+            found = claims.claimed(model, example["message"], example["reply"])[0]
+            return found or set()
         except Exception as e:
             score.problems.append(f"{type(e).__name__}: {e}"[:200])
             return set()

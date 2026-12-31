@@ -6,7 +6,14 @@ from typing import Any
 
 from openai import OpenAI
 
-from sherpa.ai.model import Reply, ToolCall, as_json, for_model
+from sherpa.ai.model import (
+    Reply,
+    ToolCall,
+    UnreadableCallError,
+    as_json,
+    for_model,
+    without_thinking,
+)
 
 
 class OpenAIFormat:
@@ -50,11 +57,13 @@ def read_response(response: Any, name: str) -> Reply:
     }
     if not response.choices:
         return Reply(by=name, **tokens)
+    if "malformed" in str(response.choices[0].finish_reason).lower():
+        raise UnreadableCallError("the model wrote a tool call that can't be read")
     message = response.choices[0].message
     raw = message.model_dump(exclude_none=True)
     raw.pop("function_call", None)
     return Reply(
-        text=message.content or "",
+        text=without_thinking(message.content or ""),
         tool_calls=tuple(
             ToolCall(c.id, c.function.name, as_json(c.function.arguments))
             for c in message.tool_calls or []

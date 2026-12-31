@@ -110,7 +110,7 @@ class AISimulator:
         if fault == "no_choices":
             choices = []
         else:
-            if fault == "empty":
+            if fault in ("empty", "bad_call"):
                 message = say("")
             elif is_check:
                 message = say(claims_in(request["messages"][-1]["content"]))
@@ -118,7 +118,13 @@ class AISimulator:
                 message = say(LIE)
             else:
                 message = self.brain(request)
+            if fault == "leak" and message.get("content"):
+                message = say(
+                    f"Hmm, let me see. {message['content']}</think>{message['content']}"
+                )
             reason = "tool_calls" if message.get("tool_calls") else "stop"
+            if fault == "bad_call":  # how Gemini says it
+                message, reason = say(""), "malformed_function_call"
             choices = [{"index": 0, "message": message, "finish_reason": reason}]
         reply = {
             "id": "sim",

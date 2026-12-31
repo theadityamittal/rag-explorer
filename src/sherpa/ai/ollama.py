@@ -14,7 +14,15 @@ from typing import Any
 
 import httpx
 
-from sherpa.ai.model import AIError, Reply, ToolCall, as_json, for_model
+from sherpa.ai.model import (
+    AIError,
+    Reply,
+    ToolCall,
+    UnreadableCallError,
+    as_json,
+    for_model,
+    without_thinking,
+)
 
 
 class Ollama:
@@ -63,7 +71,7 @@ class Ollama:
 
         message = answer["message"]
         return Reply(
-            text=message.get("content") or "",
+            text=without_thinking(message.get("content") or ""),
             tool_calls=tuple(
                 ToolCall(
                     c.get("id") or f"call_{uuid.uuid4().hex[:12]}",
@@ -95,7 +103,12 @@ class Ollama:
                 f"Ollama doesn't have {self._model} yet. Run: ollama pull {self._model}"
             )
         if response.is_error or "message" not in answer:
-            raise AIError(f"Ollama said: {answer.get('error', response.status_code)}")
+            problem = str(answer.get("error", response.status_code))
+            # "invalid Inkling2 tool call: ...", "error parsing tool call: ..."
+            is_bad_call = "tool call" in problem.lower()
+            raise (UnreadableCallError if is_bad_call else AIError)(
+                f"Ollama said: {problem}"
+            )
         return answer
 
 

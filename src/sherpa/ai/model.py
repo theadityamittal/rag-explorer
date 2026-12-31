@@ -7,6 +7,7 @@ thing to a common one. A provider turns them into its own format and back.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -15,6 +16,11 @@ _SENT = "_sent"  # the message in its maker's own words, for that maker only
 
 class AIError(Exception):
     """The model can't be used, with words that say what to do about it."""
+
+
+class UnreadableCallError(AIError):
+    """The model tried to use a tool, but what it wrote can't be read. Worth asking
+    again: nothing has run."""
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,22 @@ def for_model(messages: list[dict[str, Any]], name: str) -> list[dict[str, Any]]
         else:
             ready.append(plain)
     return ready
+
+
+_THOUGHT = r"(?:think|thinking|thought)"
+
+
+def without_thinking(text: str) -> str:
+    """Take out thinking that a model wrote into its reply.
+
+    Some do it even with thinking off, or leave only the closing tag. What comes after
+    the last one is what they meant to say.
+    """
+    text = re.sub(rf"<{_THOUGHT}>.*?</{_THOUGHT}>", "", text, flags=re.S | re.I)
+    before, *after = re.split(rf"</{_THOUGHT}>", text, flags=re.I)
+    if after:
+        text = next((part for part in reversed(after) if part.strip()), before)
+    return re.split(rf"<{_THOUGHT}>", text, maxsplit=1, flags=re.I)[0].strip()
 
 
 def as_json(arguments: Any) -> str:

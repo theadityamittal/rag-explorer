@@ -135,16 +135,31 @@ def test_a_vague_claim_gets_a_note_under_it(shelf: World) -> None:
     assert "haven't sent, posted or changed anything outside this chat" in answer
 
 
-def test_an_answer_goes_out_when_the_check_cant_run(
+def test_nothing_goes_out_unchecked(
     shelf: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shelf.onboard("UANA", "Ana")
+    check, failures = claims.claimed, [1]
 
-    def broken(*_: object) -> None:
-        raise OSError("down")
+    def shaky(*arguments: Any) -> Any:
+        if failures:
+            failures.pop()
+            raise OSError("down")
+        return check(*arguments)
 
-    monkeypatch.setattr(claims, "claimed", broken)
+    monkeypatch.setattr(claims, "claimed", shaky)
     assert "library's lot" in shelf.ask("UANA", "Where can I park?").text
+    said = [m.text for m in shelf.slack.seen_by("UANA")]
+    assert sum("library's lot" in t for t in said) == 1  # tried again, said once
+
+
+def test_an_unreadable_check_is_asked_twice_then_let_go(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.ai.brain = lambda _: say("Hello there")
+    shelf.ai.fail("ok", "empty", "empty")
+    checks = len(shelf.ai.checks)
+    assert shelf.ask("UANA", "hi").text == "Hello there"
+    assert len(shelf.ai.checks) == checks + 2
 
 
 @pytest.mark.parametrize(
@@ -154,12 +169,12 @@ def test_an_answer_goes_out_when_the_check_cant_run(
         ("4 done\n2 offered", {4}),
         ("**2**: Done", {2}),
         ("1 earlier\n3 offered", set()),
-        ("12 done", set()),
-        ("I think it says nothing.", set()),
-        ("", set()),
+        ("12 done", None),
+        ("I think it says nothing.", None),
+        ("", None),
     ],
 )
-def test_reading_the_check(words: str, numbers: set[int]) -> None:
+def test_reading_the_check(words: str, numbers: set[int] | None) -> None:
     class Model:
         def reply(self, *_: object) -> Reply:
             return Reply(words)

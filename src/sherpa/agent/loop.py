@@ -10,9 +10,17 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from sherpa.agent import checks, claims
-from sherpa.agent.prompts import LOOK_AGAIN, already_done, first_look, system_prompt
+from sherpa.agent.prompts import (
+    CALL_AGAIN,
+    LOOK_AGAIN,
+    NO_TOOLS,
+    already_done,
+    first_look,
+    system_prompt,
+)
 from sherpa.agent.tools import ALL_TOOLS, Tool, ToolError, Turn
 from sherpa.agent.translate import translate
+from sherpa.ai.model import UnreadableCallError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -24,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 10
+MAX_UNREADABLE = 3  # tool calls that made no sense
 FIRST_LOOK = 4  # passages
 
 
@@ -65,7 +74,7 @@ class Agent:
         )
         exchange: list[dict[str, Any]] = [{"role": "user", "content": text}]
         shown = [text, turn.setup.website, *(m["content"] for m in history)]
-        calls = 0
+        calls = unreadable = 0
         asked, first_answer = False, ""
         doubted: list[int] = []
 
@@ -87,11 +96,26 @@ class Agent:
                 raise StoppedError
             prompt = system_prompt(turn) + found + note
             offered = {t.name: t for t in self._tools if t.available(turn)}
-            use_tools = may_act and round_number < MAX_ROUNDS and calls < MAX_TOOL_CALLS
-            reply = self._model.reply(
-                [{"role": "system", "content": prompt}, *history, *exchange],
-                [t.schema(turn) for t in offered.values()] if use_tools else [],
+            use_tools = (
+                may_act
+                and round_number < MAX_ROUNDS
+                and calls < MAX_TOOL_CALLS
+                and unreadable < MAX_UNREADABLE
             )
+            if unreadable:
+                prompt += CALL_AGAIN if use_tools else NO_TOOLS
+            try:
+                reply = self._model.reply(
+                    [{"role": "system", "content": prompt}, *history, *exchange],
+                    [t.schema(turn) for t in offered.values()] if use_tools else [],
+                )
+            except UnreadableCallError as e:
+                if not use_tools:
+                    raise
+                # That call never ran, and the ones before it are in the exchange
+                logger.warning("Asking again: %s", e)
+                unreadable += 1
+                continue
             store.add_usage(
                 turn.job_id,
                 tokens_in=reply.tokens_in,
@@ -156,10 +180,12 @@ class Agent:
         raise AssertionError("the last round always answers")
 
     def _untrue_claims(self, turn: Turn, message: str, said: str) -> list[int]:
-        try:
+        # If the model fails here, the message is tried again, as at any other point
+        found, reply = claims.claimed(self._model, message, said)
+        if found is None:  # an answer to something else, or none at all
             found, reply = claims.claimed(self._model, message, said)
-        except Exception as e:  # a missing check mustn't cost them the answer
-            logger.warning("Couldn't check what a reply claims: %s", e)
+        if found is None:
+            logger.warning("Couldn't check what a reply claims: %r", reply.text[:80])
             return []
         turn.store.add_usage(
             turn.job_id,

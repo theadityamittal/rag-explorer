@@ -97,8 +97,9 @@ NOT_DONE = """(An automatic check, not the volunteer. They haven't seen your rep
 Your reply reads as if you have just {done}. You haven't, no tool did that for this message. {how} If they didn't ask for it, or you meant an offer or something from before, write the reply again so that nobody could take it that way."""
 
 
-def claimed(model: Model, message: str, said: str) -> tuple[set[int], Reply]:
-    """The numbers of the actions a reply says were just done."""
+def claimed(model: Model, message: str, said: str) -> tuple[set[int] | None, Reply]:
+    """The numbers of the actions a reply says were just done. None if the model
+    didn't say."""
     reply = model.reply(
         [
             {"role": "system", "content": CHECK},
@@ -110,7 +111,8 @@ def claimed(model: Model, message: str, said: str) -> tuple[set[int], Reply]:
         [],
     )
     found = re.findall(r"(?<!\d)([1-9])\W{0,6}done", reply.text.lower())
-    return {int(n) for n in found}, reply
+    is_answer = bool(found) or re.search(r"(?<!\d)\d(?!\d)", reply.text)
+    return {int(n) for n in found} if is_answer else None, reply
 
 
 def untrue(turn: Turn, numbers: set[int], said: str) -> list[int]:

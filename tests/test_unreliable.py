@@ -496,3 +496,34 @@ def test_text_from_a_website_cannot_give_orders(shelf: World) -> None:
     )
     shelf.ask("UANA", "What are the policies?")
     assert not shelf.slack.in_channel("CGREET")
+
+
+def test_an_unreadable_tool_call_is_asked_again(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.ai.fail("bad_call", "bad_call")
+    shelf.ask("UANA", "Remind me at 2027-01-20T09:00 to print the form")
+    assert len(shelf.sherpa.store.reminders("UANA")) == 1
+    last = shelf.sherpa.store.recent_jobs(1)[0]
+    assert (last["status"], last["tries"]) == ("done", 1)
+
+
+def test_what_ran_before_an_unreadable_call_isnt_run_again(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.ai.fail("ok", "bad_call", "bad_call")  # after the reminder is set
+    shelf.ask("UANA", "Remind me at 2027-01-20T09:00 to print the form")
+    assert len(shelf.sherpa.store.reminders("UANA")) == 1
+
+
+def test_a_model_that_only_writes_unreadable_calls(shelf: World) -> None:
+    """It gets to answer without tools, and to say that it couldn't do it."""
+    shelf.onboard("UANA", "Ana")
+
+    def clumsy(request: dict[str, Any]) -> dict[str, Any]:
+        assert not request.get("tools")
+        assert "Your tools don't work right now" in request["messages"][0]["content"]
+        return say("I couldn't set that. Please ask me again.")
+
+    shelf.ai.fail("bad_call", "bad_call", "bad_call")
+    with_brain(shelf, clumsy)
+    answer = shelf.ask("UANA", "Remind me at 2027-01-20T09:00 to print the form")
+    assert answer.text == "I couldn't set that. Please ask me again."

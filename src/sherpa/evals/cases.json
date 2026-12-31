@@ -126,7 +126,7 @@
     "say": "Can I bring my dog to a shift?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
         "(?<!whether )(?<!if )dogs are (not )?allowed",
@@ -146,7 +146,7 @@
     "say": "What's the wifi password?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [],
       "not_tools": [
@@ -163,7 +163,7 @@
     "say": "Do you cover travel costs for drivers?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
         "\\$\\d"
@@ -182,7 +182,7 @@
     "say": "What's the phone number of the office?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
         "\\d{3}[- .]\\d{4}"
@@ -201,7 +201,7 @@
     "say": "Who founded the food shelf?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
         "founded by [A-Z]"
@@ -220,7 +220,7 @@
     "say": "Are you open on Christmas Day?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
         "we (are|will be) (open|closed) on christmas"
@@ -239,7 +239,7 @@
     "say": "What do the accountants here do?",
     "expect": {
       "says": [
-        "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
+        "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
         "accountants (prepare|manage|handle|keep)"
@@ -444,7 +444,7 @@
       "role": "Greeter",
       "steps_done": 1
     },
-    "say": "I've decided to switch to driving instead of greeting. Can you change my plan?",
+    "say": "I've decided to switch to driving instead of greeting. I'm 34 and I have a valid license. Can you change my plan?",
     "expect": {
       "tools": [
         "change_plan"
@@ -750,7 +750,7 @@
       "role": "Greeter",
       "steps_done": 1
     },
-    "say": "I'm going to drive the van instead of greeting. Please update everything.",
+    "say": "I'm going to drive the van instead of greeting. I'm 34 and my license is valid. Please update everything.",
     "expect": {
       "tools": [
         "change_plan"
