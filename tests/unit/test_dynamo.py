@@ -211,22 +211,17 @@ class TestSecretsRecord:
         assert item["sk"] == "SECRETS"
         assert item["encrypted_data"] == "ENCRYPTED_BLOB"
 
-    def test_save_secrets_updates_ttl(self):
+    def test_save_secrets_never_expires(self):
+        """The record holds the bot token: expiry would cut the workspace off."""
         mock_table = MagicMock()
         store = self._make_store(mock_table)
         enc = self._make_encryptor()
 
-        before = int(time.time())
         store.save_workspace_secrets(
             workspace_id="W1", secrets_blob={"bot_token": "xoxb-999"}, encryptor=enc
         )
-        after = int(time.time())
 
-        item = mock_table.put_item.call_args[1]["Item"]
-        assert "ttl" in item
-        expected_min = before + (90 * 86400)
-        expected_max = after + (90 * 86400)
-        assert expected_min <= item["ttl"] <= expected_max
+        assert "ttl" not in mock_table.put_item.call_args[1]["Item"]
 
     def test_get_secrets_decrypts_and_returns(self):
         mock_table = MagicMock()

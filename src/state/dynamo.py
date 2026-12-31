@@ -13,10 +13,11 @@ from botocore.exceptions import ClientError
 
 from state.models import CompletionRecord, OnboardingPlan, SetupState, WorkspaceConfig
 from state.ttl import (
+    ttl_for_daily_usage,
     ttl_for_injection_log,
     ttl_for_lock,
+    ttl_for_monthly_usage,
     ttl_for_plan,
-    ttl_for_secrets,
     ttl_for_setup,
 )
 
@@ -230,28 +231,31 @@ class DynamoStateStore:
         tool_calls: int = 0,
         estimated_cost: float = 0.0,
     ) -> None:
-        """Increment daily usage counters atomically."""
-        today = date.today().isoformat()
-        self._table.update_item(
-            Key={
-                "pk": f"WORKSPACE#{workspace_id}",
-                "sk": f"USAGE#{user_id}#{today}",
-            },
-            UpdateExpression=(
-                "SET turns = if_not_exists(turns, :zero) + :t, "
-                "output_tokens = if_not_exists(output_tokens, :zero) + :ot, "
-                "tool_calls = if_not_exists(tool_calls, :zero) + :tc, "
-                "estimated_cost = if_not_exists(estimated_cost, :fzero) + :ec"
-            ),
-            ExpressionAttributeValues={
-                ":t": turns,
-                ":ot": output_tokens,
-                ":tc": tool_calls,
-                ":ec": Decimal(str(estimated_cost)),
-                ":zero": 0,
-                ":fzero": Decimal("0"),
-            },
-        )
+        """Add to the volunteer's daily record and the workspace's monthly one.
+
+        TokenBudgetGuard reads both before it lets a message through.
+        """
+        today = date.today()
+        records = {
+            f"USAGE#{user_id}#{today.isoformat()}": ttl_for_daily_usage(),
+            f"USAGE#{today.strftime('%Y-%m')}": ttl_for_monthly_usage(),
+        }
+        for sk, ttl in records.items():
+            self._table.update_item(
+                Key={"pk": f"WORKSPACE#{workspace_id}", "sk": sk},
+                UpdateExpression=(
+                    "ADD turns :t, output_tokens :ot, tool_calls :tc, "
+                    "estimated_cost :ec SET #ttl = :ttl"
+                ),
+                ExpressionAttributeNames={"#ttl": "ttl"},
+                ExpressionAttributeValues={
+                    ":t": turns,
+                    ":ot": output_tokens,
+                    ":tc": tool_calls,
+                    ":ec": Decimal(str(estimated_cost)),
+                    ":ttl": ttl,
+                },
+            )
 
     def log_injection_attempt(
         self,
@@ -281,14 +285,17 @@ class DynamoStateStore:
         secrets_blob: dict[str, Any],
         encryptor: FieldEncryptor,
     ) -> None:
-        """Encrypt secrets_blob as JSON, store in DynamoDB with 90-day TTL."""
+        """Encrypt secrets_blob as JSON and store it, with no expiry.
+
+        The record holds the bot token, so letting it expire would silently cut
+        the workspace off.
+        """
         encrypted_data = encryptor.encrypt(json.dumps(secrets_blob))
         self._table.put_item(
             Item={
                 "pk": f"WORKSPACE#{workspace_id}",
                 "sk": "SECRETS",
                 "encrypted_data": encrypted_data,
-                "ttl": ttl_for_secrets(),
             }
         )
 

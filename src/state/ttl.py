@@ -6,7 +6,7 @@ Each record type has a specific TTL based on the spec:
 - Daily usage: 7 days
 - Monthly usage: 30 days
 - Processing locks: 15 seconds (configurable)
-- Google OAuth tokens: 90 days
+- Workspace secrets (bot token, Google tokens): Never (no TTL)
 - Injection logs: 90 days
 """
 
@@ -44,11 +44,6 @@ def ttl_for_google_oauth() -> int:
 
 def ttl_for_injection_log() -> int:
     """90-day TTL for injection attempt log records."""
-    return int(time.time()) + (90 * _SECONDS_PER_DAY)
-
-
-def ttl_for_secrets() -> int:
-    """90-day TTL for workspace secrets records."""
     return int(time.time()) + (90 * _SECONDS_PER_DAY)
 
 

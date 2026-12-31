@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from unittest.mock import MagicMock
 
 from state.dynamo import DynamoStateStore
@@ -21,11 +22,11 @@ class TestIncrementUsage:
             estimated_cost=0.01,
         )
 
-        mock_table.update_item.assert_called_once()
-        call_kwargs = mock_table.update_item.call_args[1]
-        assert call_kwargs["Key"]["pk"] == "WORKSPACE#W1"
-        assert "USAGE#U1#" in call_kwargs["Key"]["sk"]
-        assert ":t" in call_kwargs["ExpressionAttributeValues"]
+        daily, monthly = (c[1] for c in mock_table.update_item.call_args_list)
+        assert daily["Key"]["pk"] == monthly["Key"]["pk"] == "WORKSPACE#W1"
+        assert "USAGE#U1#" in daily["Key"]["sk"]
+        assert monthly["Key"]["sk"] == f"USAGE#{date.today():%Y-%m}"
+        assert ":t" in daily["ExpressionAttributeValues"]
 
     def test_default_zero_increments(self):
         mock_table = MagicMock()
@@ -33,4 +34,4 @@ class TestIncrementUsage:
 
         store.increment_usage(workspace_id="W1", user_id="U1")
 
-        mock_table.update_item.assert_called_once()
+        assert mock_table.update_item.call_count == 2

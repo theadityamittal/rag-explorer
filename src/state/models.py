@@ -19,6 +19,7 @@ class StepStatus(Enum):
 
 
 class PlanStatus(Enum):
+    INTAKE = "intake"  # talking to the volunteer, no steps yet
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
     ABANDONED = "abandoned"
@@ -109,7 +110,7 @@ class OnboardingPlan:
 
         steps = [
             PlanStep(
-                id=s["id"],
+                id=int(s["id"]),  # DynamoDB returns Decimal, which JSON can't encode
                 title=s["title"],
                 status=StepStatus(s["status"]),
                 summary=s.get("summary"),
@@ -135,10 +136,15 @@ class OnboardingPlan:
             user_name=item.get("user_name", ""),
             role=item.get("role", ""),
             status=PlanStatus(item.get("status", "in_progress")),
-            version=plan_data.get("version", 1),
+            version=int(plan_data.get("version", 1)),
             steps=steps,
             key_facts=tuple(context.get("key_facts", [])),
             recent_messages=tuple(context.get("recent_messages", [])),
+            **{
+                name: datetime.fromisoformat(item[name])
+                for name in ("created_at", "updated_at")
+                if item.get(name)
+            },
         )
 
 
