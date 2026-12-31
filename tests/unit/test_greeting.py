@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent.greeting import greet_new_member, restart_onboarding
-from slack.client import SlackUser
 from state.models import OnboardingPlan, PlanStatus, WorkspaceConfig
 
 
@@ -25,7 +24,6 @@ def _record(status: PlanStatus) -> OnboardingPlan:
 
 def _greet(record: OnboardingPlan | None, *, slack_error: Exception | None = None):
     slack, store = MagicMock(), MagicMock()
-    slack.get_user.return_value = SlackUser(name="Jane")
     slack.open_dm.return_value = "D1"
     slack.send_message.side_effect = slack_error
     store.get_plan.return_value = record
@@ -34,7 +32,7 @@ def _greet(record: OnboardingPlan | None, *, slack_error: Exception | None = Non
     )
     ids = {"workspace_id": "W1", "user_id": "U1"}
     try:
-        greet_new_member(slack_client=slack, state_store=store, **ids)
+        greet_new_member(user_name="Jane", slack_client=slack, state_store=store, **ids)
     except RuntimeError:
         assert slack_error is not None
     return slack, store

@@ -161,3 +161,21 @@ class TestGeminiProvider:
         assert result.tool_calls[0].name == "search_kb"
         assert result.tool_calls[0].arguments == '{"query": "hours"}'
         assert result.tool_calls[0].to_message() == call
+
+    def test_a_call_without_an_id_gets_one(self):
+        from openai.types.chat import ChatCompletionMessageFunctionToolCall
+
+        from llm.gemini import _to_tool_call
+
+        call = ChatCompletionMessageFunctionToolCall.model_validate(
+            {
+                "id": "",
+                "type": "function",
+                "function": {"name": "search_kb", "arguments": ""},
+            }
+        )
+
+        result = _to_tool_call(call, position=1)
+
+        assert result.id == result.to_message()["id"] == "call_1"
+        assert result.arguments == "{}"

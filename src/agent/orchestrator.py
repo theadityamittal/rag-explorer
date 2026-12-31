@@ -160,6 +160,7 @@ class Orchestrator:
                         {
                             "role": "tool",
                             "tool_call_id": call.id,
+                            "name": call.name,
                             "content": json.dumps(
                                 result.data if result.ok else {"error": result.error},
                                 ensure_ascii=False,

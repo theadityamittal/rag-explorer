@@ -63,20 +63,24 @@ class SendMessageTool(AgentTool):
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Message text"},
-                "blocks": {
-                    "type": "array",
-                    "description": "Optional Slack Block Kit blocks (raw)",
-                },
                 "blocks_type": {
                     "type": "string",
+                    "enum": sorted(_BLOCKS_BUILDERS),
                     "description": (
-                        "Named block template to render (e.g. 'calendar_confirmation'). "
-                        "Requires blocks_data."
+                        "calendar_confirmation shows an event with Confirm and Skip "
+                        "buttons. Needs blocks_data."
                     ),
                 },
                 "blocks_data": {
                     "type": "object",
-                    "description": "Data dict passed to the blocks_type builder.",
+                    "description": "The event to show",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "date": {"type": "string"},
+                        "time": {"type": "string"},
+                        "attendees": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["title", "date", "time", "attendees"],
                 },
             },
             "required": ["text"],

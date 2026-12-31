@@ -176,6 +176,7 @@ def _process_record(record: dict[str, Any], context: Any) -> None:
             greet_new_member(
                 workspace_id=workspace_id,
                 user_id=user_id,
+                user_name=_get_user(slack_client, user_id).name,
                 slack_client=slack_client,
                 state_store=state_store,
             )

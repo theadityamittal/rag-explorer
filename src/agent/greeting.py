@@ -30,6 +30,7 @@ def greet_new_member(
     *,
     workspace_id: str,
     user_id: str,
+    user_name: str,
     slack_client: SlackClient,
     state_store: DynamoStateStore,
 ) -> None:
@@ -39,16 +40,15 @@ def greet_new_member(
         logger.info("%s was greeted before, not greeting again", user_id)
         return
 
-    name = slack_client.get_user(user_id=user_id).name
     config = state_store.get_workspace_config(workspace_id=workspace_id)
     org = config.team_name if config and config.team_name else "the team"
     _start_intake(
         workspace_id=workspace_id,
         user_id=user_id,
-        user_name=name,
+        user_name=user_name,
         channel_id=slack_client.open_dm(user_id=user_id),
         text=(
-            f"Hi{f' {name}' if name else ''}, welcome to {org}! I'm Sherpa, a bot "
+            f"Hi{f' {user_name}' if user_name else ''}, welcome to {org}! I'm Sherpa, a bot "
             f"that helps new volunteers get started. {_QUESTION}"
         ),
         slack_client=slack_client,

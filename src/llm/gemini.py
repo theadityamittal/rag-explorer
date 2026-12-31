@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openai import OpenAI
 
 from llm.provider import LLMProvider, LLMResponse, ToolCall
+
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
@@ -50,13 +53,21 @@ class GeminiProvider(LLMProvider):
             output_tokens=usage.completion_tokens if usage else 0,
             model_id=model_id,
             tool_calls=tuple(
-                ToolCall(
-                    id=call.id,
-                    name=call.function.name,
-                    arguments=call.function.arguments or "{}",
-                    raw=call.model_dump(exclude_none=True),
-                )
-                for call in choice.message.tool_calls or ()
+                _to_tool_call(call, position=i)
+                for i, call in enumerate(choice.message.tool_calls or ())
                 if call.type == "function"
             ),
         )
+
+
+def _to_tool_call(
+    call: ChatCompletionMessageFunctionToolCall, position: int
+) -> ToolCall:
+    # Gemini has returned calls without an id, and then refuses the answer to them
+    call_id = call.id or f"call_{position}"
+    return ToolCall(
+        id=call_id,
+        name=call.function.name,
+        arguments=call.function.arguments or "{}",
+        raw={**call.model_dump(exclude_none=True), "id": call_id},
+    )
