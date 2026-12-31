@@ -10,10 +10,20 @@ from typing import Any
 import boto3
 from slack_sdk import WebClient
 
+from agent.greeting import RESTART_PHRASE, greet_new_member, restart_onboarding
 from slack.client import SlackClient, SlackUser
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+
+# Must match maxReceiveCount in infra/template.yaml
+MAX_RECEIVE_COUNT = 3
+RETRY_DELAY_SECONDS = 10
+
+FAILURE_MESSAGE = (
+    "Sorry, something went wrong on my side and I couldn't answer that. "
+    "Please send it again in a few minutes."
+)
 
 _cached_secrets: dict[str, str] | None = None
 
@@ -50,171 +60,184 @@ def _get_app_secrets() -> dict[str, str]:
 
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
-    """Process an SQS message: parse → SETUP check → orchestrate → respond via Slack."""
-    logger.debug(
-        "lambda_handler invoked with %d records", len(event.get("Records", []))
-    )
+    """Process SQS messages, one per invocation (BatchSize is 1).
+
+    A failure is raised, not returned: SQS only retries a message, and only moves
+    it to the dead-letter queue, when the function errors.
+    """
     for record in event.get("Records", []):
         try:
-            body_raw = record["body"]
-            logger.debug("SQS record body: %s", body_raw[:500])
-            message = json.loads(body_raw)
-            workspace_id = message["workspace_id"]
-            user_id = message["user_id"]
-            channel_id = message["channel_id"]
-            text = message["text"]
-            event_type = message.get("event_type", "message")
-            metadata = message.get("metadata") or {}
-            action_id = metadata.get("action_id")
-            action_value = metadata.get("action_value") or ""
-            thread_ts = metadata.get("thread_ts") or message.get("thread_ts")
+            _process_record(record, context)
+        except Exception:
+            logger.exception("Failed to process SQS message")
+            _after_failure(record)
+            raise
 
-            logger.info(
-                "Processing message workspace=%s user=%s channel=%s event_type=%s text=%s",
-                workspace_id,
-                user_id,
-                channel_id,
-                event_type,
-                text[:80],
-            )
+    return {"statusCode": 200, "body": "OK"}
 
-            # Kill switch check
-            from admin.kill_switch_check import is_kill_switch_active
 
-            state_store = _get_state_store()
+def _process_record(record: dict[str, Any], context: Any) -> None:
+    """Parse → kill switch → middleware → setup, greeting or conversation."""
+    from admin.kill_switch_check import is_kill_switch_active
+    from middleware.inbound.chain import WorkerMiddlewareChain
+    from slack.models import EventType, SlackEvent
 
-            if is_kill_switch_active(state_store):
-                logger.info("Kill switch active, skipping message processing")
-                _release_user_lock(workspace_id=workspace_id, user_id=user_id)
-                continue
+    message = json.loads(record["body"])
+    workspace_id = message["workspace_id"]
+    user_id = message["user_id"]
+    channel_id = message["channel_id"]
+    text = message["text"]
+    event_type = EventType(message.get("event_type", "message"))
+    metadata = message.get("metadata") or {}
+    action_id = metadata.get("action_id")
+    action_value = metadata.get("action_value") or ""
 
-            logger.debug("Fetching bot token for workspace=%s", workspace_id)
-            bot_token = _get_bot_token(workspace_id)
-            logger.debug("Bot token retrieved (length=%d)", len(bot_token))
+    logger.info(
+        "Processing message workspace=%s user=%s channel=%s event_type=%s",
+        workspace_id,
+        user_id,
+        channel_id,
+        event_type.value,
+    )
 
-            slack_client = SlackClient(web_client=WebClient(token=bot_token))
-            logger.debug("SlackClient created")
+    try:
+        state_store = _get_state_store()
+        if is_kill_switch_active(state_store):
+            logger.info("Kill switch active, skipping message processing")
+            return
 
-            # Run worker middleware (InputSanitizer + TokenBudgetGuard)
-            from middleware.inbound.chain import WorkerMiddlewareChain
-            from slack.models import EventType, SlackEvent
+        slack_client = SlackClient(
+            web_client=WebClient(token=_get_bot_token(workspace_id))
+        )
 
-            slack_event = SlackEvent(
+        mw_result = WorkerMiddlewareChain(state_store=state_store).run(
+            SlackEvent(
                 event_id=message.get("event_id", ""),
                 workspace_id=workspace_id,
                 user_id=user_id,
                 channel_id=channel_id,
                 text=text,
-                event_type=EventType(event_type),
+                event_type=event_type,
                 timestamp=message.get("timestamp", ""),
                 is_bot=False,
-                thread_ts=thread_ts,
+                thread_ts=metadata.get("thread_ts") or message.get("thread_ts"),
             )
+        )
+        if not mw_result.allowed:
+            logger.info("Worker middleware rejected: %s", mw_result.reason)
+            if mw_result.should_respond and mw_result.reason and channel_id:
+                _try_send_ephemeral(slack_client, channel_id, user_id, mw_result.reason)
+            return
 
-            worker_chain = WorkerMiddlewareChain(state_store=state_store)
-            mw_result = worker_chain.run(slack_event)
-
-            if not mw_result.allowed:
-                logger.info("Worker middleware rejected: %s", mw_result.reason)
-                try:
-                    if mw_result.should_respond and mw_result.reason and channel_id:
-                        slack_client.send_ephemeral(
-                            channel=channel_id, user=user_id, text=mw_result.reason
-                        )
-                except Exception:
-                    logger.exception("Failed to send ephemeral rejection")
-                finally:
-                    _release_user_lock(workspace_id=workspace_id, user_id=user_id)
-                continue
-
-            # Check for active SETUP record — route to setup state machine if present
-            setup_state = _get_setup_state(workspace_id=workspace_id)
-            if setup_state is not None:
-                logger.info(
-                    "SETUP record found for workspace=%s, admin=%s",
-                    workspace_id,
-                    setup_state.admin_user_id,
+        setup_state = _get_setup_state(workspace_id=workspace_id)
+        if setup_state is not None:
+            if user_id == setup_state.admin_user_id:
+                # Dropdowns put the selection in action_value
+                is_interaction = event_type == EventType.INTERACTION
+                _call_process_setup_message(
+                    text=action_value if is_interaction and action_value else text,
+                    action_id=action_id,
+                    setup_state=setup_state,
+                    slack_client=slack_client,
+                    workspace_id=workspace_id,
+                    lambda_context=context,
                 )
-                try:
-                    if user_id == setup_state.admin_user_id:
-                        logger.debug(
-                            "Routing admin user=%s to setup state machine", user_id
-                        )
-                        # For interactions, pass action_value as text (dropdowns put selection there)
-                        setup_text = (
-                            action_value
-                            if event_type == "interaction" and action_value
-                            else text
-                        )
-                        _call_process_setup_message(
-                            text=setup_text,
-                            action_id=action_id,
-                            setup_state=setup_state,
-                            slack_client=slack_client,
-                            workspace_id=workspace_id,
-                            lambda_context=context,
-                        )
-                    else:
-                        logger.debug(
-                            "Non-admin user=%s during setup, sending ephemeral", user_id
-                        )
-                        slack_client.send_ephemeral(
-                            channel=channel_id,
-                            user=user_id,
-                            text="Setup is in progress. Please wait for the admin to complete workspace configuration.",
-                        )
-                finally:
-                    _release_user_lock(workspace_id=workspace_id, user_id=user_id)
-                continue
+            elif channel_id:
+                slack_client.send_ephemeral(
+                    channel=channel_id,
+                    user=user_id,
+                    text="Setup is in progress. Please wait for the admin to complete workspace configuration.",
+                )
+            return
 
-            # Handle post-setup calendar interactions (no SETUP record)
-            if event_type == "interaction" and action_id in (
+        if event_type == EventType.INTERACTION:
+            # The only buttons that outlive setup are the calendar ones
+            if action_id in (
                 "calendar_enable",
                 "calendar_skip_setup",
                 "calendar_relink",
             ):
-                try:
-                    _handle_calendar_interaction(
-                        action_id=action_id,
-                        workspace_id=workspace_id,
-                        user_id=user_id,
-                        slack_client=slack_client,
-                        state_store=state_store,
-                    )
-                finally:
-                    _release_user_lock(workspace_id=workspace_id, user_id=user_id)
-                continue
+                _handle_calendar_interaction(
+                    action_id=action_id,
+                    workspace_id=workspace_id,
+                    user_id=user_id,
+                    slack_client=slack_client,
+                    state_store=state_store,
+                )
+            return
 
-            logger.debug("Creating orchestrator")
-            orchestrator = _create_orchestrator(
+        if event_type == EventType.TEAM_JOIN:
+            greet_new_member(
+                workspace_id=workspace_id,
+                user_id=user_id,
+                slack_client=slack_client,
+                state_store=state_store,
+            )
+            return
+
+        if text.strip().lower() == RESTART_PHRASE:
+            restart_onboarding(
                 workspace_id=workspace_id,
                 user_id=user_id,
                 channel_id=channel_id,
                 slack_client=slack_client,
+                state_store=state_store,
             )
-            logger.debug("Orchestrator created successfully")
+            return
 
-            try:
-                logger.debug("Starting process_turn")
-                response_text = orchestrator.process_turn(user_message=text)
-                logger.debug(
-                    "process_turn complete, response length=%d, preview=%s",
-                    len(response_text),
-                    response_text[:200],
+        if not text.strip():
+            logger.info("Nothing to answer in an empty message")
+            return
+
+        orchestrator = _create_orchestrator(
+            workspace_id=workspace_id,
+            user_id=user_id,
+            channel_id=channel_id,
+            slack_client=slack_client,
+        )
+        response_text = orchestrator.process_turn(user_message=text)
+        slack_client.send_message(channel=channel_id, text=response_text)
+        logger.info("Response sent to %s/%s", workspace_id, user_id)
+    finally:
+        _release_user_lock(workspace_id=workspace_id, user_id=user_id)
+
+
+def _after_failure(record: dict[str, Any]) -> None:
+    """Make the retry quick, or tell the volunteer when there won't be one.
+
+    Without this, the message stays hidden for the queue's full 15 minutes, and
+    so do the volunteer's later ones, because the queue keeps them in order.
+    """
+    attempts = int(record.get("attributes", {}).get("ApproximateReceiveCount", 1))
+    try:
+        if attempts < MAX_RECEIVE_COUNT:
+            queue_url = os.environ.get("SQS_QUEUE_URL", "")
+            if queue_url and record.get("receiptHandle"):
+                boto3.client("sqs").change_message_visibility(
+                    QueueUrl=queue_url,
+                    ReceiptHandle=record["receiptHandle"],
+                    VisibilityTimeout=RETRY_DELAY_SECONDS * attempts,
                 )
+            return
 
-                logger.debug("Sending Slack message to channel=%s", channel_id)
-                slack_client.send_message(channel=channel_id, text=response_text)
+        message = json.loads(record["body"])
+        if not message["text"].strip():
+            return  # They didn't ask anything, so there is nothing to apologize for
+        SlackClient(
+            web_client=WebClient(token=_get_bot_token(message["workspace_id"]))
+        ).send_message(channel=message["channel_id"], text=FAILURE_MESSAGE)
+    except Exception:
+        logger.exception("Could not follow up on the failed message")
 
-                logger.info("Response sent to %s/%s", workspace_id, user_id)
-            finally:
-                _release_user_lock(workspace_id=workspace_id, user_id=user_id)
 
-        except Exception:
-            logger.exception("Failed to process SQS message")
-            return {"statusCode": 500, "body": "Processing failed"}
-
-    return {"statusCode": 200, "body": "OK"}
+def _try_send_ephemeral(
+    slack_client: SlackClient, channel_id: str, user_id: str, text: str
+) -> None:
+    """Send a note only the user sees. Failing to is not worth a retry."""
+    try:
+        slack_client.send_ephemeral(channel=channel_id, user=user_id, text=text)
+    except Exception:
+        logger.exception("Failed to send ephemeral rejection")
 
 
 def _release_user_lock(*, workspace_id: str, user_id: str) -> None:

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import agent.worker as _worker_module
-from agent.worker import _get_bot_token, lambda_handler
+from agent.worker import (
+    FAILURE_MESSAGE,
+    MAX_RECEIVE_COUNT,
+    _get_bot_token,
+    lambda_handler,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -115,10 +121,10 @@ class TestLambdaHandler:
         mock_orch.process_turn.side_effect = Exception("LLM timeout")
         mock_create_orch.return_value = mock_orch
 
-        event = _sqs_event(_message_body())
-        result = lambda_handler(event, None)
+        # Raised, so SQS retries the message and then moves it to the DLQ
+        with pytest.raises(Exception, match="LLM timeout"):
+            lambda_handler(_sqs_event(_message_body()), None)
 
-        assert result["statusCode"] == 500
         mock_slack_client.send_message.assert_not_called()
         mock_release.assert_called_once_with(workspace_id="W1", user_id="U1")
 
@@ -577,3 +583,56 @@ class TestCalendarEventToolRegistration:
             )
             tools = mock_orch_cls.call_args.kwargs["tools"]
             assert "calendar_event" not in tools
+
+
+@patch("agent.worker._release_user_lock")
+@patch("agent.worker._get_setup_state", return_value=None)
+@patch("agent.worker._get_bot_token", return_value="xoxb-fake")
+@patch("agent.worker.WebClient")
+@patch("agent.worker.SlackClient")
+@patch("agent.worker.boto3")
+@patch("agent.worker._create_orchestrator")
+class TestFailures:
+    """What happens on the 1st, 2nd and 3rd failed try of the same message."""
+
+    def _fail(self, create_orch, *, attempt: int, **message):
+        create_orch.return_value.process_turn.side_effect = RuntimeError("model down")
+        event = _sqs_event(_message_body(**message))
+        event["Records"][0] |= {
+            "receiptHandle": "rh",
+            "attributes": {"ApproximateReceiveCount": str(attempt)},
+        }
+        with (
+            patch.dict("os.environ", {"SQS_QUEUE_URL": "https://sqs/q.fifo"}),
+            pytest.raises(RuntimeError, match="model down"),
+        ):
+            lambda_handler(event, None)
+
+    def test_early_tries_come_back_soon_and_stay_quiet(
+        self, create_orch, boto3, slack_cls, *_
+    ):
+        self._fail(create_orch, attempt=2)
+
+        boto3.client.return_value.change_message_visibility.assert_called_once_with(
+            QueueUrl="https://sqs/q.fifo", ReceiptHandle="rh", VisibilityTimeout=20
+        )
+        slack_cls.return_value.send_message.assert_not_called()
+
+    def test_the_last_try_tells_the_volunteer(self, create_orch, boto3, slack_cls, *_):
+        self._fail(create_orch, attempt=MAX_RECEIVE_COUNT)
+
+        slack_cls.return_value.send_message.assert_called_once_with(
+            channel="C1", text=FAILURE_MESSAGE
+        )
+        boto3.client.return_value.change_message_visibility.assert_not_called()
+
+    def test_trouble_while_following_up_does_not_hide_the_first_error(
+        self, create_orch, boto3, slack_cls, *_
+    ):
+        boto3.client.return_value.change_message_visibility.side_effect = OSError
+        self._fail(create_orch, attempt=1)
+
+
+def test_last_try_matches_the_queue_settings():
+    template = Path(__file__).parents[2] / "infra" / "template.yaml"
+    assert f"maxReceiveCount: {MAX_RECEIVE_COUNT}\n" in template.read_text()
