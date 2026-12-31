@@ -7,8 +7,9 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from agent.planning import merge_replan, parse_steps, start_next_step
 from agent.tools.base import AgentTool, ToolResult
-from state.models import PlanStatus, PlanStep, StepStatus
+from state.models import PlanStatus, StepStatus
 
 if TYPE_CHECKING:
     from llm.router import LLMRouter
@@ -87,7 +88,7 @@ class ManageProgressTool(AgentTool):
         )
         if not plan:
             return ToolResult.success(data={"plan": None})
-        return ToolResult.success(data={"plan": _plan_to_dict(plan)})
+        return ToolResult.success(data={"plan": plan_to_dict(plan)})
 
     def _complete_step(self, **kwargs: Any) -> ToolResult:
         plan = self._store.get_plan(
@@ -98,26 +99,29 @@ class ManageProgressTool(AgentTool):
 
         step_id = kwargs.get("step_id")
         summary = kwargs.get("summary", "")
+        if step_id not in {s.id for s in plan.steps}:
+            return ToolResult.failure(error=f"The plan has no step {step_id}")
         now = datetime.now(UTC)
 
-        new_steps = []
-        for step in plan.steps:
-            if step.id == step_id:
-                new_steps.append(
-                    replace(
-                        step,
-                        status=StepStatus.COMPLETED,
-                        completed_at=now,
-                        summary=summary,
-                    )
-                )
-            else:
-                new_steps.append(step)
+        new_steps = [
+            replace(
+                step, status=StepStatus.COMPLETED, completed_at=now, summary=summary
+            )
+            if step.id == step_id
+            else step
+            for step in plan.steps
+        ]
+        new_steps = start_next_step(new_steps)
 
         updated = replace(plan, steps=new_steps, updated_at=now)
         self._store.save_plan(updated)
         self._check_plan_completion(updated)
-        return ToolResult.success(data={"step_id": step_id, "status": "completed"})
+        next_step = next(
+            (s.title for s in new_steps if s.status == StepStatus.IN_PROGRESS), None
+        )
+        return ToolResult.success(
+            data={"step_id": step_id, "status": "completed", "next_step": next_step}
+        )
 
     def _start_step(self, **kwargs: Any) -> ToolResult:
         plan = self._store.get_plan(
@@ -127,6 +131,8 @@ class ManageProgressTool(AgentTool):
             return ToolResult.failure(error="No active plan found")
 
         step_id = kwargs.get("step_id")
+        if step_id not in {s.id for s in plan.steps}:
+            return ToolResult.failure(error=f"The plan has no step {step_id}")
         now = datetime.now(UTC)
 
         new_steps = []
@@ -171,21 +177,13 @@ class ManageProgressTool(AgentTool):
         messages = build_replan_prompt(plan=plan, reason=reason)
         response = self._router.invoke(role=ModelRole.REASONING, messages=messages)
 
-        import json as _json
-
+        step_tools = {"search_kb", "assign_channel", "calendar_event"}
         try:
-            new_steps_raw = _json.loads(response.text)
-        except _json.JSONDecodeError:
+            proposed = parse_steps(response.text, tools=step_tools)
+        except ValueError:
             return ToolResult.failure(error="Failed to parse replan response")
 
-        new_steps = [
-            PlanStep(
-                id=s["id"],
-                title=s["title"],
-                status=StepStatus(s.get("status", "pending")),
-            )
-            for s in new_steps_raw
-        ]
+        new_steps = merge_replan(plan.steps, proposed)
         updated = replace(
             plan,
             steps=new_steps,
@@ -227,7 +225,7 @@ class ManageProgressTool(AgentTool):
         logger.info("Plan completed for %s/%s", self._workspace_id, self._user_id)
 
 
-def _plan_to_dict(plan: Any) -> dict[str, Any]:
+def plan_to_dict(plan: Any) -> dict[str, Any]:
     """Convert plan to a compact dict for LLM context."""
     return {
         "version": plan.version,

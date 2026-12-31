@@ -112,3 +112,23 @@ class TestManageProgressTool:
 
         assert result.ok is False
         assert "no active plan" in result.error.lower()
+
+    def test_completing_a_step_starts_the_next_one(self):
+        store = MagicMock()
+        store.get_plan.return_value = _make_plan()
+        tool = ManageProgressTool(state_store=store, workspace_id="W1", user_id="U1")
+
+        result = tool.execute(action="complete_step", step_id=2)
+
+        assert result.data["next_step"] == "Policies"
+        saved = store.save_plan.call_args[0][0]
+        assert saved.steps[2].status == StepStatus.IN_PROGRESS
+
+    def test_a_step_that_does_not_exist_is_an_error(self):
+        store = MagicMock()
+        store.get_plan.return_value = _make_plan()
+        tool = ManageProgressTool(state_store=store, workspace_id="W1", user_id="U1")
+
+        for action in ("complete_step", "start_step"):
+            assert not tool.execute(action=action, step_id=99).ok
+        store.save_plan.assert_not_called()

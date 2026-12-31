@@ -9,9 +9,15 @@ if TYPE_CHECKING:
 
 
 def build_plan_generation_prompt(
-    *, user_name: str, role: str, key_facts: list[str]
+    *, user_name: str, role: str, key_facts: list[str], tools: list[str] | None = None
 ) -> list[dict[str, Any]]:
-    """Build prompt for initial plan generation (Nova Micro)."""
+    """Build prompt for initial plan generation."""
+    tools = tools or ["search_kb", "assign_channel", "calendar_event"]
+    calendar_step = (
+        "5. Schedule orientation (calendar_event)\n"
+        if "calendar_event" in tools
+        else "5. How to reach the team and get help\n"
+    )
     facts_str = "\n".join(f"- {f}" for f in key_facts) if key_facts else "No facts yet"
     return [
         {
@@ -20,13 +26,13 @@ def build_plan_generation_prompt(
                 "You are a planner for nonprofit volunteer onboarding.\n\n"
                 "Generate a personalized onboarding plan as a JSON array of steps.\n"
                 'Each step: {"id": N, "title": "...", "requires_tool": "tool_name" or null}\n\n'
-                "Available tools for steps: search_kb, assign_channel, calendar_event\n\n"
+                f"Available tools for steps: {', '.join(tools)}\n\n"
                 "A typical plan has 5-8 steps:\n"
                 "1. Welcome & org overview (search_kb)\n"
                 "2. Role-specific info (search_kb)\n"
                 "3. Key policies (search_kb)\n"
                 "4. Communication tools setup (assign_channel)\n"
-                "5. Schedule orientation (calendar_event)\n"
+                f"{calendar_step}"
                 "6. Comprehension check & wrap-up\n\n"
                 "Adapt based on the volunteer's role and experience.\n"
                 "Output ONLY the JSON array, no other text."
@@ -45,7 +51,7 @@ def build_plan_generation_prompt(
 
 
 def build_replan_prompt(*, plan: OnboardingPlan, reason: str) -> list[dict[str, Any]]:
-    """Build prompt for incremental replanning (Nova Micro)."""
+    """Build prompt for incremental replanning."""
     steps_str = "\n".join(f"  {s.id}. [{s.status.value}] {s.title}" for s in plan.steps)
     return [
         {
