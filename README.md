@@ -9,7 +9,7 @@ When someone joins your Slack workspace, Sherpa says hello, asks which role they
 
 Each organization runs its own copy, on a computer that stays on, with an AI model on that same computer or a cloud service of its choice. There's no server to rent and nobody else holds your data.
 
-> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
+> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one, on a Mac with a local model and Chroma. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
 
 See what a conversation looks like, with no keys and no Slack:
 
@@ -39,66 +39,40 @@ docker compose run --rm sherpa demo
 
 ## Set it up
 
-You need a computer that stays on, [Docker](https://docs.docker.com/get-docker/), a Slack workspace where you may add apps, and an AI model: [on the same computer or in the cloud](#choosing-an-ai-model). It takes about half an hour.
+[![Create the Slack app](https://img.shields.io/badge/Create_the_Slack_app-4A154B?style=for-the-badge)](https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Sherpa%22%2C%22description%22%3A%22Walks%20new%20volunteers%20through%20onboarding%22%2C%22background_color%22%3A%22%231f4d3a%22%7D%2C%22features%22%3A%7B%22agent_view%22%3A%7B%22agent_description%22%3A%22Sherpa%20gives%20each%20new%20volunteer%20an%20onboarding%20plan%2C%20answers%20questions%20from%20your%20handbook%2C%20and%20books%20orientation.%22%2C%22suggested_prompts%22%3A%5B%7B%22title%22%3A%22What%27s%20next%20for%20me%3F%22%2C%22message%22%3A%22What%27s%20my%20next%20onboarding%20step%3F%22%7D%2C%7B%22title%22%3A%22Book%20orientation%22%2C%22message%22%3A%22When%20can%20I%20come%20to%20orientation%3F%22%7D%5D%7D%2C%22app_home%22%3A%7B%22home_tab_enabled%22%3Atrue%2C%22messages_tab_enabled%22%3Atrue%2C%22messages_tab_read_only_enabled%22%3Afalse%7D%2C%22bot_user%22%3A%7B%22display_name%22%3A%22Sherpa%22%2C%22always_online%22%3Atrue%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22assistant%3Awrite%22%2C%22channels%3Ajoin%22%2C%22channels%3Aread%22%2C%22channels%3Awrite.invites%22%2C%22chat%3Awrite%22%2C%22files%3Aread%22%2C%22files%3Awrite%22%2C%22im%3Ahistory%22%2C%22im%3Aread%22%2C%22im%3Awrite%22%2C%22users%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22agent_session_stopped%22%2C%22app_home_opened%22%2C%22app_mention%22%2C%22message.im%22%2C%22team_join%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Atrue%2C%22token_rotation_enabled%22%3Afalse%7D%7D)
 
-**1. Get Sherpa.**
+You need a computer that stays on, [Docker](https://docs.docker.com/get-docker/), a Slack workspace where you may add apps, and an AI model: [on the same computer or in the cloud](#choosing-an-ai-model). It takes about half an hour, plus downloads.
 
-```bash
-git clone https://github.com/theadityamittal/sherpa
-cd sherpa
-docker compose build
-```
+1. **Press the button above.** Slack opens with the whole app filled in. Create it, then copy its [two tokens](docs/setup.md#3-create-the-slack-app).
+2. **Get Sherpa and answer its questions.** It tries each answer on the spot.
 
-**2. Answer its questions.**
+   ```bash
+   git clone https://github.com/theadityamittal/sherpa && cd sherpa
+   docker compose build
+   docker compose run --rm setup
+   ```
 
-```bash
-docker compose run --rm setup
-```
+3. **Start it.**
 
-It goes through everything and tries each answer on the spot:
-- **Slack:** it gives you a link that creates the app with everything filled in, and tells you which two tokens to copy.
-- **The AI:** on this computer with Ollama, or a service with a key. If Ollama doesn't have the model yet, it offers to download it. [Which to choose](#choosing-an-ai-model).
-- **Search by meaning:** which model does it, and [where its vectors live](#search-by-meaning).
-- **A backup AI,** if you want one.
+   ```bash
+   docker compose up -d
+   ```
 
-Run it again whenever you want to change something. Enter keeps what's there. It all ends up in a file called `.env`, which you can edit by hand too.
+4. **In Slack, open Sherpa's Home tab and press Set up.** An owner or admin does this. Then send it your handbook as a PDF.
 
-**3. Start it.**
+Everyone who joins the workspace from then on gets a hello. People who are already there are left alone unless they write first.
 
-```bash
-docker compose up -d
-```
+**[The full guide](docs/setup.md)** has every step in detail, how to try it before your volunteers do, how to run it without Docker, and what to do when something doesn't work.
 
-**4. In Slack, open Sherpa, go to its Home tab and press Set up.** An owner or admin of the workspace does this. Anyone who joins the workspace from then on gets a hello. People who are already there are left alone unless they write first.
-
-<details>
-<summary><b>Without Docker</b></summary>
-
-You need Python 3.12 or newer. In the `sherpa` folder:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install .
-.venv/bin/sherpa setup
-.venv/bin/sherpa run
-```
-
-The database goes in a folder called `data`. Sherpa stops when you close the window, unless you set it up as a service.
-
-</details>
-
-<details>
-<summary><b>Looking after it</b></summary>
-
-- **Log:** `docker compose logs -f`
-- **How it's doing, and what it has used:** `docker compose exec sherpa sherpa status`
-- **What it did for the last messages, without their text:** `docker compose exec sherpa sherpa trace`
-- **Backups:** made every day inside the data volume, seven kept. Copy them out with `docker compose cp sherpa:/data/backups .`
-- **Go back to a backup:** `docker compose stop sherpa`, then `docker compose run --rm sherpa restore` lists them. People who had their data deleted since then stay deleted.
-- **Update:** `git pull`, `docker compose build`, `docker compose up -d`. The database is brought up to date by itself, with a backup first.
-- **If the computer was off:** Sherpa catches up on messages and new members when it's back, up to a week.
-
-</details>
+| Read more | |
+|---|---|
+| [Setting up](docs/setup.md) | what you need, and each step from nothing to the first hello |
+| [Sherpa and Slack](docs/slack.md) | what each permission is for, and why the button isn't "Add to Slack" |
+| [Where Sherpa keeps things](docs/databases.md) | its own file, Chroma, Qdrant or Postgres |
+| [Playbooks and plugins](docs/plugins.md) | teach it how you do things, or give it new tools |
+| [Looking after it](docs/looking-after-it.md) | backups, updates, going back |
+| [How it works](docs/how-it-works.md) | what happens to a message, and why it's built this way |
+| [How models do](docs/models.md) | test scores of AI models |
 
 ### Choosing an AI model
 
@@ -155,11 +129,11 @@ The numbers it searches by, called vectors, can live in one of four places. All 
 | | For whom |
 |---|---|
 | Sherpa's own file (the default) | almost everyone. Nothing to install |
-| [Chroma](https://www.trychroma.com) | you want one on the same computer, free, or have one. With Docker, the setup starts it for you. Without Docker, start it before the setup and keep it running: `uvx --python 3.12 --from chromadb==1.5.9 chroma run --path ~/chroma-data` |
+| [Chroma](https://www.trychroma.com) | you want one on the same computer, free, or have one. [How to start it](docs/databases.md#chroma) |
 | [Qdrant](https://qdrant.tech) | you have one, or use its cloud |
-| Postgres with [pgvector](https://github.com/pgvector/pgvector) | you already run Postgres. Without Docker: `.venv/bin/pip install '.[postgres]'` |
+| Postgres with [pgvector](https://github.com/pgvector/pgvector) | you already run Postgres |
 
-Only vectors go there, never the text. They can be made again at any time, so you can move to another one by choosing it in the setup.
+Only vectors go there, never the text. They can be made again at any time, so you can move to another place by choosing it in the setup. [How to set up each one](docs/databases.md).
 
 ### What happens to people's messages
 
@@ -174,7 +148,7 @@ flowchart LR
     I --> W[Workers<br/>one message per person at a time]
     W --> A[Agent loop]
     A <--> M[AI model<br/>local or cloud]
-    A <--> T[13 tools]
+    A <--> T[14 tools]
     A <-->|a Yes first| P[Plugins<br/>MCP servers]
     T --> H[Search<br/>meaning and words]
     H --> V[(Vectors<br/>own file, Chroma,<br/>Qdrant or Postgres)]
@@ -183,21 +157,13 @@ flowchart LR
     C[Scheduler] -->|reminders, check-ins, summary| I
 ```
 
-A few decisions worth a look:
+- **Nothing is lost and nothing happens twice.** An event is saved before Slack is told it arrived, and every tool call that changes something is written down first. After a crash, the retry finishes from those notes.
+- **The model proposes, code decides.** Code keeps the rules: who may do what, one step at a time, how many places are left. A tool always acts for the person who's writing, so no wording makes it act for someone else.
+- **It can't claim what it didn't do.** Before a reply goes out, what it says is done is compared with the record of what was. A false claim goes back to be put right, or is replaced by the truth.
+- **It can still say "I don't know".** Search by meaning always finds something. So Sherpa measures how near a wrong page comes in your own handbook, and leaves out what isn't nearer than that.
+- **Any model, any of four databases.** Each sits behind one small interface, and changing it loses no message.
 
-- **Nothing is lost and nothing happens twice.** Slack wants an answer within three seconds, so an event is saved before it's acknowledged and worked on afterwards. Every tool call that changes something is written down first. If the program dies halfway, the retry finishes from those notes instead of doing it again, and a message whose fate is unknown is looked up in Slack before it's resent.
-- **The model proposes, code decides.** The model picks the tools and writes the words. Code keeps the rules: one step in progress, who may do what, how many places are left. A tool always acts for the person who's writing, so no wording can make it act for someone else.
-- **Every question is looked up before the model speaks.** Small models like to answer from thin air. So code searches the handbook for each message first, and an answer that names no source is sent back once to look again. On one small model this took handbook questions from 0 to 7 of 8 right.
-- **It can't claim what it didn't do.** Models sometimes write "I've cancelled your orientation" and never call the tool. So before a reply goes out, the model is asked which actions that reply says are done, in whatever language it's in, and code compares the answer with the record. A false claim goes back once to be put right. If it's still there, the volunteer reads that it didn't work. This costs one short extra request per message.
-- **Private details wait for a yes.** If a question for a coordinator has the volunteer's name or a health, money or legal detail in it, the model must reword it. If the detail has to stay, the volunteer sees the question first and decides. The word list is English and won't catch everything, so they're also shown the exact words that were sent.
-- **Sources are checked.** The model points to passages by number. Their links are filled in by code, and a web address that wasn't in what the model read is taken out.
-- **Search by meaning still knows when to say "I don't know".** Meaning always finds something, so a score has to say how good it is. No fixed number fits every handbook and model. So after reading a handbook, Sherpa searches it for 20 questions that no handbook answers, and learns how near a wrong passage comes. What isn't nearer is left out, or marked for the model as only related.
-- **Vectors are a copy.** One step makes them match the passages. So adding, deleting, a new model, another database and an emptied one are all the same code, and a search never shows a page that's gone.
-- **A plugin runs at most once, after a Yes that code asks for.** The card is written by code, not by the model. The call is noted before it's made, and one that was cut short is reported, not repeated.
-- **Any model, one small interface.** The agent knows one method, `reply(messages, tools)`. Each provider is a short class behind it. Ollama gets its own, because its OpenAI-style address can't say how long a prompt may be, and cuts off what doesn't fit without saying so.
-- **One program and one file.** An earlier design ran on six AWS Lambda functions for many workspaces at once. Most of its bugs were in the joins between them. It's still in this repository's history.
-
-The full reasoning, with what can go wrong and what happens then, is in two design notes: [the program itself](docs/design/self-hosted.md), and [search, memory and plugins](docs/design/plugins-memory-search.md).
+[How it works](docs/how-it-works.md) has the rest, with what each of these cost.
 
 To add something Sherpa can do, write one class in [`src/sherpa/agent/tools`](src/sherpa/agent/tools) and give it a case in the evals.
 
@@ -216,7 +182,6 @@ The tests run the real program, with the real Slack library, against [a stand-in
 - **Things going wrong:** events sent twice or never, Wi-Fi dropping, Slack or the AI failing in every way they document, and the process killed over and over mid-message.
 - **Random months:** made-up workspaces where people join, write, press buttons twice and go quiet while faults are injected. Run more with `SOAK_SEEDS=60 SOAK_DAYS=30 pytest tests/test_soak.py`.
 - **A model in every part:** [`tests/simulator/stage.py`](tests/simulator/stage.py) lets AI agents play both the volunteers and the model behind Sherpa. Two rounds of that found the problems scripted tests can't, like a volunteer's name slipping into an answer saved for everyone.
-
 - **Real models:** the [scores](docs/models.md) of each model that has taken the test, and the ones that haven't yet.
 
 What none of this shows is whether Slack itself differs from the stand-in. That needs a real workspace.

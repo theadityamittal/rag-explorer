@@ -35,7 +35,7 @@ flowchart LR
 - **Agent loop**: one model, up to six rounds and ten tool calls a message. Code searches the handbook with the volunteer's own words before the first round. It ends when the model answers without calling a tool. A question answered with no source and no tool goes back once for a second look.
 - **AI layer**: one method, `reply(messages, tools)`. Behind it, a class for Ollama's own API, one for OpenAI-style services and one for LiteLLM. A backup wraps two of them.
 - **Tools** are one class each, registered in one list, with a JSON schema, a label shown in Slack while it runs, who may use it, and whether it changes anything.
-- **Knowledge** is website pages, PDFs and saved coordinator answers, cut into passages and searched with SQLite's full-text index.
+- **Knowledge** is website pages, PDFs and saved coordinator answers, cut into passages and searched by meaning and by words, as described in [the second design](plugins-memory-search.md).
 - **Scheduler** wakes every minute and puts what's due in the inbox: reminders, the day before orientation, check-ins, the weekly summary, a weekly re-read of the website. It also cleans up and backs up once a day.
 - **Setup** is a form opened from Sherpa's Home tab.
 
@@ -115,7 +115,7 @@ Everything but the last two runs in CI, against stand-ins for Slack, the website
 2. Faults: lost and repeated events, dropped connections, failing services, the process killed mid-message.
 3. Random weeks in made-up workspaces, with faults mixed in.
 4. The [evals](../models.md), on real models.
-5. The whole journey in a real Slack workspace. **Begun:** setup, a PDF handbook, a greeting and a plan worked on December 31, 2026. Booking, channels, reminders and questions to a coordinator haven't been tried there.
+5. The whole journey in a real Slack workspace. **Begun:** setup, a PDF handbook, a greeting, a plan and vectors in Chroma worked on December 31, 2026. Booking, channels, reminders and questions to a coordinator haven't been tried there.
 
 The AWS code was removed. It stays in Git history, and nothing was moved over, because no workspace used it. If a stack was ever deployed, `sam delete` removes it.
 

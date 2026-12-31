@@ -48,7 +48,7 @@ flowchart LR
 | What | Where | Why |
 |---|---|---|
 | Plans, bookings, unfinished work, the ledger | Sherpa's own SQLite file, always | recovering from a crash needs them in one transaction |
-| The last 20 messages of a direct conversation | the same file | the model reads them on every message |
+| The last 21 messages of a direct conversation | the same file | the model reads them on every message |
 | Older direct messages | Slack. Read back when needed, kept nowhere else | Slack already stores them, and deleting there deletes them. A free plan shows 90 days |
 | Files people send | Slack. Sherpa keeps their text | the text is what's searched |
 | Passages of the website, PDFs and answers | Sherpa's file, with the keyword index | |
@@ -85,7 +85,7 @@ All four sit behind one small interface: `add`, `delete`, `ids` and `nearest`. C
 
 | Kind | Added by | Switched on by | Reaches |
 |---|---|---|---|
-| Playbook: a Markdown file, no code | a coordinator: a file sent to Sherpa, or put in `data/playbooks` | being added | the built-in tools, through the model |
+| Playbook: a Markdown file, no code | a coordinator: a file sent to Sherpa, or put in `plugins/playbooks` | being added | the built-in tools, through the model |
 | MCP server | whoever has the computer, in `plugins.toml`, with its own key | a coordinator, tool by tool, on the Home tab | whatever the server does |
 | Python tool (not built yet) | a developer: an installed package named in `SHERPA_PLUGINS` | the same | everything Sherpa can. Full trust |
 
