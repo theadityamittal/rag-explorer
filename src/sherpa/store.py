@@ -72,7 +72,7 @@ class Store:
         self._now = now
         self._local = threading.local()
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._erased = path.with_name("erased.jsonl")
+        self._deleted = path.with_name("deleted.jsonl")
         bring_up_to_date(path, back_up=self._back_up_before_update)
 
     # --- Connections -----------------------------------------------------------
@@ -202,8 +202,10 @@ class Store:
         self._run("UPDATE inbox SET reply = ? WHERE id = ?", reply, job_id)
 
     def finish_job(self, job_id: int, status: str = "done", error: str = "") -> None:
+        """It's dealt with, so what was said goes. The key stays, to know it again."""
         self._run(
-            "UPDATE inbox SET status = ?, error = ?, finished_at = ? WHERE id = ?",
+            "UPDATE inbox SET status = ?, error = ?, finished_at = ?, payload = '{}', "
+            "reply = NULL WHERE id = ?",
             status,
             error or None,
             self._stamp(),
@@ -424,6 +426,7 @@ class Store:
 
     def restart_person(self, user_id: str) -> None:
         """Begin again: the plan, the conversation and everything pending goes."""
+        self._note_deletion(user_id, "restart")
         with self.transaction() as db:
             self._drop_pending(db, user_id)
             db.execute("DELETE FROM steps WHERE user_id = ?", (user_id,))
@@ -444,9 +447,7 @@ class Store:
         It's also noted in a file of its own, so that going back to a backup doesn't
         bring them back.
         """
-        with self._erased.open("a") as file:
-            note = {"user": user_id, "at": self._stamp()}
-            file.write(json.dumps(note) + "\n")
+        self._note_deletion(user_id, "all")
         with self.transaction() as db:
             self._drop_pending(db, user_id)
             for table in (
@@ -479,17 +480,29 @@ class Store:
                 (self._stamp(), user_id),
             )
 
+    def _note_deletion(self, user_id: str, what: str, which: str = "") -> None:
+        """Kept outside the database, without what was deleted, for a restore."""
+        note = {"user": user_id, "what": what, "which": which, "at": self._stamp()}
+        with self._deleted.open("a") as file:
+            file.write(json.dumps(note) + "\n")
+
     def after_restoring(self) -> None:
         """What an old database gets wrong about the time since."""
-        if self._erased.exists():
-            for line in self._erased.read_text().splitlines():
-                note = json.loads(line)
-                person = self.person(note["user"])
-                if person and (
-                    person.forget_before is None
-                    or person.forget_before < _moment(note["at"])
-                ):
-                    self.erase_person(note["user"])
+        made_at = self.get("backed_up_at", "")
+        notes = self._deleted.read_text() if self._deleted.exists() else ""
+        for note in map(json.loads, notes.splitlines()):
+            person = self.person(note["user"])
+            if person is None or note["at"] <= made_at:
+                continue  # that backup knows already
+            if note["what"] == "all":
+                self.erase_person(person.user_id)
+            elif note["what"] == "restart":
+                self.restart_person(person.user_id)
+            elif note["what"] == "conversation":
+                self.forget_conversation(person.user_id)
+            for fact in person.facts:
+                if note["what"] == "fact" and note["which"] == _digest(fact):
+                    self.forget_fact(person.user_id, fact)
         with self.transaction():
             # Or catching up would answer again what was answered in between
             if self.get("caught_up_at"):
@@ -588,12 +601,20 @@ class Store:
         with self.transaction():
             person = self.person(user_id)
             if person:
+                self._note_deletion(user_id, "fact", _digest(fact))
                 facts = [f for f in person.facts if f != fact]
                 self.update_person(user_id, facts=facts)
 
     def forget_conversation(self, user_id: str, *, except_job: int = 0) -> None:
         """What was said goes, and stays unread in Slack. The plan stays."""
+        self._note_deletion(user_id, "conversation")
         with self.transaction() as db:
+            db.execute(
+                "UPDATE actions SET arguments = '{}', result = '{}' WHERE job_id IN "
+                "(SELECT id FROM inbox WHERE user_id = ? AND id != ? "
+                "AND status NOT IN ('waiting', 'running', 'held'))",
+                (user_id, except_job),
+            )
             for table in ("messages", "thread_messages"):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute(
@@ -833,10 +854,8 @@ class Store:
         arguments: dict[str, Any],
         state: str,
     ) -> int:
-        """Note a call before it's made, or while it waits for a Yes. One waits."""
+        """Note a call before it's made, or before its card is shown."""
         with self.transaction() as db:
-            if state == "waiting":
-                self.drop_waiting_calls(user_id)
             cursor = db.execute(
                 "INSERT INTO plugin_calls "
                 "(user_id, server, tool, pin, arguments, state, created_at) "
@@ -852,6 +871,25 @@ class Store:
                 ),
             )
         return int(cursor.lastrowid or 0)
+
+    def show_call(self, call_id: int, *, asked_in: str) -> None:
+        """Its card is about to be sent, so from now on a Yes counts. One waits."""
+        with self.transaction() as db:
+            call = self.plugin_call(call_id)
+            assert call
+            self.drop_waiting_calls(call.user_id)
+            db.execute(
+                "UPDATE plugin_calls SET state = 'waiting', asked_in = ? WHERE id = ?",
+                (asked_in, call_id),
+            )
+
+    def has_used_plugins(self, user_id: str) -> bool:
+        row = self._one(
+            "SELECT 1 FROM plugin_calls WHERE user_id = ? "
+            "AND state IN ('started', 'done', 'failed', 'unknown')",
+            user_id,
+        )
+        return row is not None
 
     def plugin_call(self, call_id: int) -> PluginCall | None:
         row = self._one("SELECT * FROM plugin_calls WHERE id = ?", call_id)
@@ -869,7 +907,7 @@ class Store:
         nothing else can be in the middle of it."""
         row = self._one(
             "SELECT * FROM plugin_calls WHERE user_id = ? AND state = 'started' "
-            "ORDER BY id DESC LIMIT 1",
+            "AND asked_in != '' ORDER BY id DESC LIMIT 1",
             user_id,
         )
         return _plugin_call(row) if row else None
@@ -899,7 +937,7 @@ class Store:
     def plugin_calls_today(self, user_id: str) -> int:
         row = self._one(
             "SELECT count(*) AS n FROM plugin_calls WHERE user_id = ? "
-            "AND state NOT IN ('waiting', 'dropped') AND created_at > ?",
+            "AND state NOT IN ('drafted', 'waiting', 'dropped') AND created_at > ?",
             user_id,
             _text(self._now() - timedelta(days=1)),
         )
@@ -1299,6 +1337,7 @@ class Store:
 
     def back_up(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.set("backed_up_at", self._stamp())
         part = path.with_suffix(".part")
         target = sqlite3.connect(part)
         try:
@@ -1330,6 +1369,10 @@ def _newest(rows: list[sqlite3.Row], max_chars: int) -> list[dict[str, str]]:
     return kept[::-1]
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _vector_id(title: str, text: str) -> str:
     """The same for the same text, in the form of a UUID, which every database takes."""
     return str(uuid.UUID(hashlib.sha256(f"{title}\0{text}".encode()).hexdigest()[:32]))
@@ -1345,6 +1388,7 @@ def _plugin_call(row: sqlite3.Row) -> PluginCall:
         arguments=json.loads(row["arguments"]),
         state=row["state"],
         created_at=_moment(row["created_at"]),
+        asked_in=row["asked_in"],
     )
 
 

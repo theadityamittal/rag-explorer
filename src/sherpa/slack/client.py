@@ -278,6 +278,17 @@ class Slack:
                 break
         return found[:limit][::-1]
 
+    def last_said(self, channel: str, *, before: str) -> str:
+        """The key of the newest message before this one. Empty if it isn't ours."""
+        page = self._web.conversations_history(
+            channel=channel, latest=before, limit=10, include_all_metadata=True
+        )
+        for m in page["messages"]:
+            key = m.get("metadata", {}).get("event_payload", {}).get("key", "")
+            if not key.startswith(_NOTE):
+                return str(key)
+        return ""
+
     def messages_since(self, channel: str, ts: str) -> list[dict[str, Any]]:
         """What was written in a conversation after a moment, threads included."""
         found: dict[str, dict[str, Any]] = {}

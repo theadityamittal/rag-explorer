@@ -197,6 +197,9 @@ class Scheduler:
         for old in self._backup_dir.glob("before-update-*.db"):
             if old.stem[-10:] < week_ago:
                 old.unlink()
+        for old in self._backup_dir.glob("replaced-*.db"):
+            if old.stem.removeprefix("replaced-")[:10] < week_ago:
+                old.unlink()
         self._store.set("cleaned_on", today)
 
     def _zone_of(self, user_id: str) -> str:

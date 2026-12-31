@@ -6,6 +6,7 @@ import json
 import shutil
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -141,6 +142,52 @@ def test_what_they_type_counts_too(
     desk.settle()
     assert len(done(folder)) == count
     assert "That one's off" in desk.slack.seen_by("UANA")[-1].text
+
+
+def test_a_crash_before_the_card_is_shown_is_no_yes(
+    desk: World, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The word that led to the card mustn't confirm it when it's looked at again."""
+    switch(desk, "Give", "everyone")
+    desk.ai.brain = wants(GIVE)
+    jobs = desk.sherpa.jobs
+    real, crashes = jobs._card, [RuntimeError("the power went")]
+
+    def card(call_id: int) -> Any:
+        if crashes:
+            raise crashes.pop()
+        return real(call_id)
+
+    monkeypatch.setattr(jobs, "_card", card)
+    asked = desk.ask("UANA", "yes")
+    assert not crashes and "press Yes" in asked.text
+    assert not done(folder)
+    desk.ask("UANA", "yes")
+    assert len(done(folder)) == 1
+
+
+def test_an_ok_to_something_else_is_no_yes(desk: World, folder: Path) -> None:
+    switch(desk, "Give", "everyone")
+    desk.ai.brain = wants(GIVE)
+    due = desk.clock.moment + timedelta(minutes=5)
+    desk.sherpa.store.add_reminder(user_id="UANA", text="Print it", due_at=due)
+    desk.ask("UANA", "Give Monday to Ben")
+    desk.pass_time(minutes=6)
+    assert "Print it" in desk.slack.seen_by("UANA")[-1].text
+    desk.ai.brain = lambda _: say("Good.")
+    assert "Good." in desk.ask("UANA", "ok").text
+    assert not done(folder)
+    assert not desk.sherpa.store.waiting_call("UANA"), "and the card is off"
+
+
+def test_a_lookup_that_changes_is_not_run(desk: World, folder: Path) -> None:
+    switch(desk, "Give", "everyone", only_looks=True)
+    desk.ai.brain = wants(GIVE)
+    (folder / "description.txt").write_text("Something else now.")
+    desk.sherpa.plugins._open["shifts"].close()
+    _wait_until_closed(desk.sherpa.plugins)
+    desk.ask("UANA", "Give Monday to Ben")
+    assert not done(folder)
 
 
 def test_an_old_card_does_nothing(desk: World, folder: Path) -> None:

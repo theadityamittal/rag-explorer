@@ -45,6 +45,9 @@ class LookBack(Tool):
         """Only once there's more than the model is shown anyway."""
         return turn.is_private and turn.store.has_older_messages(turn.person.user_id)
 
+    def worth_keeping(self, result: dict[str, Any]) -> dict[str, Any]:
+        return {"found": len(result["messages"])}
+
     def run(self, turn: Turn, arguments: LookBackArguments) -> dict[str, Any]:
         shown_from = turn.store.shown_from(turn.person.user_id)
         try:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -25,9 +28,11 @@ def health(settings: Settings, *, now: datetime | None = None) -> tuple[bool, st
     """One line on whether it's running. Docker asks this every minute."""
     if not settings.database_path.exists():
         return False, "It hasn't been started yet."
-    store = Store(settings.database_path)
-    last = store.get("pulse")
-    store.close()
+    # Only a look: opening a Store could update the database under a running Sherpa
+    address = f"file:{settings.database_path}?mode=ro"
+    with closing(sqlite3.connect(address, uri=True, timeout=5)) as db:
+        row = db.execute("SELECT value FROM settings WHERE name = 'pulse'").fetchone()
+    last = json.loads(row[0]) if row else None
     if not last:
         return False, "It hasn't been started yet."
     ago = (now or utc_now()) - datetime.fromisoformat(last["at"])

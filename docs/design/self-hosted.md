@@ -45,7 +45,7 @@ flowchart LR
 | `actions` | each tool call that ran, with its result | belongs to an inbox row |
 | `people` | name, time zone, state, last heard from | one per Slack user |
 | `steps` | the plan | at most one step in progress, set in code; joining the channel and booking orientation tick their own |
-| `messages` | the direct conversation | kept 90 days; the model sees the last 20 and can search the rest, one person's only |
+| `messages` | the direct conversation | the last 21; the model sees 20, and reads older ones back from Slack, one person's only |
 | `thread_messages` | what was asked and answered in channels | kept 90 days, and used only in the same thread |
 | `sources`, `passages` | what Sherpa has read | a source is replaced in one transaction |
 | `questions` | passed to a coordinator, answered or not | one answer each, first one wins |
@@ -66,7 +66,7 @@ Who may do what:
 
 1. **One process per nonprofit, over Socket Mode.** No public address, cloud account or shared tokens. The other option was one hosted bot on AWS: one click to install, but someone pays for it and answers for everyone's data. A nonprofit that can't keep anything running would change this.
 2. **SQLite, not a server database.** One process writes, and a backup is one file. More than one process would change it.
-3. **Keyword search first.** The model writes the search, so it can add other words for the same thing ("wear, clothes, dress code"). It needs no second service, and an empty result is a real "nothing found". Embeddings go in only if the evals show questions it misses.
+3. **Keyword search first.** (Since replaced by [search by meaning and words](plugins-memory-search.md), after 20 questions in other words found their passage 3 times.) The model writes the search, so it can add other words for the same thing ("wear, clothes, dress code"). It needs no second service, and an empty result is a real "nothing found". Embeddings go in only if the evals show questions it misses.
 4. **One model in one loop.** The old split, a cheap model to decide and a better one to write, cost an extra call on every message and lost detail between them.
 5. **Show the work, check the answer.** Slack shows each tool as it runs. The answer appears whole, not word by word, because it is saved and its sources are checked first.
 6. **Our own AI layer, about 500 lines.** LiteLLM covers a hundred services, but brings sixty packages and had malware published in its name twice in 2026, so it's an optional extra at one checked version. LangChain would replace the loop, which is the part worth owning. The cost is one more path to test for each provider.
@@ -129,4 +129,3 @@ The AWS code was removed. It stays in Git history, and nothing was moved over, b
 ## Open questions
 
 - Does the agent view work on Slack's free plan? Slack says some AI features need a paid one, without listing them. Every call that depends on it has a plain-message fallback, and the live run will tell.
-- Does keyword search find enough on real nonprofit sites? The evals and the first real site will tell.

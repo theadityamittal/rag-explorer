@@ -78,7 +78,7 @@ All four sit behind one small interface: `add`, `delete`, `ids` and `nearest`. C
 
 - **The limits are measured on the spot.** After a fill, Sherpa searches for 20 shipped questions that no handbook answers, in several languages. The low limit is their middle best similarity, the high limit their highest plus 0.05. So they fit the handbook's size and the model.
 - **Filling**: once a minute, if vectors are missing and the model answers, one job makes up to 200. A failed one ends, and the next minute tries again. A passage without a vector is found by its words.
-- **Changing the search model or the store**: the new ones are made beside the old, and a single write switches over. A search reads the active name once.
+- **Changing the search model or the store**: the vectors are made again, and words alone answer until all of them are there.
 - **Too slow**: after 2 seconds, or 15 for the first question after a pause, keywords answer and the search model rests for a minute.
 
 ### Plugins
@@ -87,7 +87,7 @@ All four sit behind one small interface: `add`, `delete`, `ids` and `nearest`. C
 |---|---|---|---|
 | Playbook: a Markdown file, no code | a coordinator: a file sent to Sherpa, or put in `data/playbooks` | being added | the built-in tools, through the model |
 | MCP server | whoever has the computer, in `plugins.toml`, with its own key | a coordinator, tool by tool, on the Home tab | whatever the server does |
-| Python tool | a developer: an installed package named in `SHERPA_PLUGINS` | the same | everything Sherpa can. Full trust |
+| Python tool (not built yet) | a developer: an installed package named in `SHERPA_PLUGINS` | the same | everything Sherpa can. Full trust |
 
 - **Playbooks**: 20 at most, 4,000 characters each. The best strong match for a message goes into the prompt, one a message, and stays for the next three.
 - **MCP** comes with an optional extra, `sherpa[mcp]`, and one example server for shift swaps.
@@ -95,7 +95,7 @@ All four sit behind one small interface: `add`, `delete`, `ids` and `nearest`. C
 - **Approving a tool** shows its name, description, arguments and where the data goes. The coordinator chooses who may use it, coordinators (the default) or everyone, and ticks "only looks things up" or leaves it. What the server says about itself is shown as its claim.
 - **Pinned**: the hash of name, description, arguments and the server's command or address. It is compared on connecting, when the server says its list changed, and before each call. If it differs, the tool goes off and coordinators are told.
 - **The gate**: a tool that isn't "only looks things up" never runs from the model's word. Its call ends the turn. Code, not the model, writes the reply: every argument in plain text, Yes and No, 15 minutes. The waiting call has its own table, one for each person.
-- **A Yes** is a job keyed by the card, so a double tap runs once. When it runs it checks again: under 15 minutes since the card, tool still on, pin unchanged, the person may still use it, and the one who tapped is the one who asked. A newer message from them cancels the card.
+- **A Yes** is a job keyed by the card, so a double tap runs once. When it runs it checks again: under 15 minutes since the card, tool still on, pin unchanged, the person may still use it, and the one who tapped is the one who asked. A newer message from them cancels the card. A typed yes counts as a press, if the card is the last thing they were told.
 - **At most once**: the call is saved before it starts, outside any long transaction. A crash, a time-out or an error after that makes it "unknown". It is never repeated, neither by the retry of a message nor by the worker. The person hears "I can't confirm that this went through, please check", and the Monday summary lists it. A lookup may run again.
 - **What a server gets**: the arguments and nothing else. No name, id, history or key of Sherpa's. A private detail in them, found by the word list, asks first even for a lookup.
 - **After a plugin's result**, for the rest of that message, no tool that changes anything is offered, and another plugin call needs a Yes.
@@ -107,8 +107,8 @@ Four kinds, all there today, and no new one: facts about a person (20), the dire
 
 - `look_back` reads older messages back from Slack and searches them by words, then by meaning if the words find nothing. Nothing of it is saved. After "start over" or "delete my data" it doesn't look before that moment.
 - The Home tab gets "What I remember about you": each fact with a Delete button, and "Delete our conversation", which also clears saved jobs and replies.
-- Deletions are written to a list of their own, which a restored backup is run through. So a deleted person stays deleted.
-- **Channels as a source**, later and off by default: a coordinator picks public channels, like announcements, for Sherpa to answer from. It needs a new Slack permission, so the app is installed again.
+- Deletions are noted in a file of their own, without what was deleted, and a restored backup is run through it. So a deleted person stays deleted.
+- **Channels as a source**, not built yet, and off by default when it is: a coordinator picks public channels, like announcements, for Sherpa to answer from. It needs a new Slack permission, so the app is installed again.
 
 ### Setup and changing the AI
 
@@ -154,7 +154,7 @@ Worked example, a gate: Ana asks Sherpa to swap her Tuesday shift. The model ask
 6. **Playbooks.** Check: one steers an answer; the 21st is refused.
 7. **MCP.** Check: a kill or a time-out isn't run again; a changed definition goes off; a result with orders leads to nothing; a Yes after a newer message doesn't run; a 20-second tool holds up nobody else; the evals lose no more than 2.
 8. **Restore, status, health check.** Check: a restored backup answers a message.
-9. **Channels as a source, then Python tools.** Check: a channel nobody picked is never read; a broken package is skipped and named.
+9. **Not built yet: channels as a source, then Python tools.** Check: a channel nobody picked is never read; a broken package is skipped and named.
 
 Cut first, in this order: Python tools, channels as a source, sending playbooks through Slack, MCP over HTTP. Never cut: migrations, deleting, holding, pinning and the gate.
 

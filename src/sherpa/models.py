@@ -188,8 +188,9 @@ class PluginCall:
     tool: str
     pin: str
     arguments: dict[str, Any]
-    state: str  # waiting, started, done, failed, unknown, dropped
+    state: str  # drafted, waiting, started, done, failed, unknown, dropped
     created_at: datetime
+    asked_in: str = ""  # the key of the message with its card
 
 
 @dataclass(frozen=True)

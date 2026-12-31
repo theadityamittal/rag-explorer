@@ -106,8 +106,11 @@ def test_many(connect: Connect) -> None:
 
 
 @pytest.mark.parametrize("kind", STORES)
-def test_one_that_is_away(kind: str, tmp_path: Path) -> None:
-    address = {"postgres": "postgresql://me:secret@127.0.0.1:9/x"}
+@pytest.mark.parametrize(
+    "wrong", ["postgresql://me:secret@127.0.0.1:9/x", "postgres//me:secret@host/x"]
+)
+def test_one_that_is_away(kind: str, wrong: str, tmp_path: Path) -> None:
+    address = {"postgres": wrong}
     settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
         vector_store=kind,

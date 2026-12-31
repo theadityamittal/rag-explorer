@@ -33,8 +33,13 @@ CREATE TABLE plugin_calls (
     tool TEXT NOT NULL,
     pin TEXT NOT NULL,
     arguments TEXT NOT NULL,
-    -- waiting for a Yes, started, done, failed, unknown (it may have happened), dropped
+    asked_in TEXT NOT NULL DEFAULT '',  -- the key of the message with the card
+    -- drafted (its card isn't saved yet), waiting for a Yes, started, done, failed, unknown (it may have happened), dropped
     state TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 CREATE INDEX plugin_calls_by_person ON plugin_calls (user_id, state);
+
+-- What was said goes as soon as it's answered. This is for what's there already
+UPDATE inbox SET payload = '{}', reply = NULL
+    WHERE status NOT IN ('waiting', 'running', 'held');

@@ -51,6 +51,12 @@ def _quoted(value: str) -> str:
     """Single quotes keep a $ or # in a password from meaning something."""
     if re.fullmatch(r"[A-Za-z0-9_\-.:/@%+,=~?&]*", value):
         return value
-    if "'" in value or "\n" in value:
-        raise ValueError("a value with a quote or a line break in it can't be saved")
-    return f"'{value}'"
+    if not can_hold(value):
+        raise ValueError("a value with these quotes or a line break can't be saved")
+    return f'"{value}"' if "'" in value else f"'{value}'"
+
+
+def can_hold(value: str) -> bool:
+    if "\n" in value or "\r" in value:
+        return False
+    return "'" not in value or not re.search(r'["$\\`]', value)

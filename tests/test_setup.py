@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from sherpa import checkup, setup_command
+from sherpa.ai.search_models import search_choice
 from sherpa.envfile import change
 from sherpa.settings import Settings
 from sherpa.setup_command import Setup
@@ -180,6 +181,27 @@ def test_changing_service_takes_no_key_along(
     assert settings.ai_model == "simulated"
     assert settings.search_provider == "ollama"
     assert settings.vector_store_url == "postgresql://a:b#$c@127.0.0.1:9/x"
+
+
+def test_enter_leaves_a_search_by_words_alone(folder: Path, world: World) -> None:
+    change(
+        folder / ".env",
+        {
+            "SLACK_BOT_TOKEN": BOT_TOKEN,
+            "SLACK_APP_TOKEN": APP_TOKEN,
+            "AI_PROVIDER": "compatible",
+            "AI_MODEL": "simulated",
+            "AI_BASE_URL": world.ai.url,
+        },
+    )
+    assert converse(folder, [""] * 6, [""]) == 0
+    assert search_choice(read(folder)) is None
+
+
+@pytest.mark.parametrize("value", ["it's", "a b$c#", 'say "hi"', "plain"])
+def test_values_come_back_as_they_were(tmp_path: Path, value: str) -> None:
+    change(tmp_path / ".env", {"AI_API_KEY": value})
+    assert read(tmp_path).ai_api_key == value
 
 
 def test_in_docker_chroma_starts_along(

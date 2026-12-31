@@ -35,18 +35,25 @@ class Postgres:
             raise VectorStoreError(
                 "Postgres needs one more package: uv pip install '.[postgres]'"
             ) from e
-        with self._lock:
-            try:
-                if self._connection is None or self._connection.closed:
+        if not self._lock.acquire(timeout=timeout):
+            raise VectorStoreError("Postgres is busy")
+        try:
+            if self._connection is None or self._connection.closed:
+                try:
                     self._connection = psycopg.connect(self._url, connect_timeout=5)
+                except psycopg.Error as e:
+                    # Its own words can hold the address, and with it the password
+                    raise VectorStoreError(
+                        f"Postgres can't be reached: {type(e).__name__}. Is the "
+                        "address right?"
+                    ) from None
+            try:
                 with self._connection.transaction(), self._connection.cursor() as db:
                     db.execute(f"SET LOCAL statement_timeout = {int(timeout * 1000)}")
                     yield db
             except psycopg.OperationalError as e:
-                if self._connection is not None:
-                    self._connection.close()
+                self._connection.close()
                 self._connection = None
-                # Its own words can hold the address, and with it the password
                 raise VectorStoreError(
                     f"Postgres can't be reached: {type(e).__name__}"
                 ) from e
@@ -54,6 +61,8 @@ class Postgres:
                 raise VectorStoreError(
                     f"Postgres refused: {str(e).splitlines()[0]}"
                 ) from e
+        finally:
+            self._lock.release()
 
     def _exists(self, db: Any) -> bool:
         db.execute("SELECT to_regclass(%s)", (self._space,))

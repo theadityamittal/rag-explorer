@@ -16,7 +16,7 @@ from dotenv import dotenv_values
 if TYPE_CHECKING:
     from pathlib import Path
 
-_NAME = re.compile(r"[a-z][a-z0-9_]{0,20}")
+_NAME = re.compile(r"[a-z](?:[a-z0-9_]{0,19}[a-z0-9])?")
 _KNOWN = {"command", "args", "env", "url", "headers"}
 
 
@@ -69,7 +69,7 @@ def _server(name: str, values: Any, secrets: dict[str, str | None]) -> Server:
     where = f"plugins.toml, server {name}"
     if not _NAME.fullmatch(name) or "__" in name:
         raise PluginError(
-            f"{where}: a name has small letters, digits and single underscores, at most 21"
+            f"{where}: a name has small letters, digits and single underscores inside, at most 21"
         )
     if not isinstance(values, dict) or set(values) - _KNOWN:
         raise PluginError(f"{where}: only {', '.join(sorted(_KNOWN))} can be set")

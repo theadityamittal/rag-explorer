@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -81,6 +82,7 @@ class Plugins:
         self._failures: dict[str, int] = {}
         self._resting_until: dict[str, float] = {}
         self._stopping = threading.Event()
+        self._lock = threading.Lock()
         self.problems: dict[str, str] = {}
 
     def __bool__(self) -> bool:
@@ -96,7 +98,10 @@ class Plugins:
 
         def keep_looking() -> None:
             while not self._stopping.is_set():
-                on_change(self.look())
+                try:
+                    on_change(self.look())
+                except Exception:  # like a database that's busy for once
+                    logger.exception("Couldn't look at the plugins")
                 self._stopping.wait(LOOK_EVERY)
             self._store.close()
 
@@ -126,6 +131,10 @@ class Plugins:
         return changed
 
     def _refresh(self, name: str) -> list[Definition]:
+        with self._lock:
+            return self._list_again(name)
+
+    def _list_again(self, name: str) -> list[Definition]:
         connection = self._open[name]
         connection.open()
         listed = {
@@ -206,7 +215,8 @@ class Plugins:
             near = self._search.closest(message, about)
             if near is not None:
                 fitting = [fitting[i] for i, _ in near]
-        return [PluginTool(d, a, self) for d, a in fitting[:MAX_OFFERED]]
+        tools = [PluginTool(d, a, self) for d, a in fitting[:MAX_OFFERED]]
+        return [*{t.name: t for t in tools}.values()]
 
     # --- Calling ---------------------------------------------------------------
 
@@ -252,7 +262,9 @@ class PluginTool(Tool):
         self.definition = now
         self.approval = approval
         self._plugins = plugins
-        self.name = f"{now.server.name}__{now.tool}"
+        # Services take no other characters in a name, and no more than this
+        safe = re.sub(r"[^A-Za-z0-9_-]", "_", now.tool)
+        self.name = f"{now.server.name}__{safe}"[:64]
         self.label = now.label
         self.description = (
             f"{now.description[:1000]}\n(From the plugin {now.server.name}."
@@ -315,10 +327,12 @@ class PluginTool(Tool):
             arguments=arguments,
             state="started",
         )
+        server, tool = self.definition.server.name, self.definition.tool
         try:
-            worked, said = self._plugins.call(
-                self.definition.server.name, self.definition.tool, arguments
-            )
+            if not self._plugins.is_still(server, tool, self.definition.pin):
+                store.finish_plugin_call(call, "dropped")
+                raise ToolError("That plugin has just changed, so it's off now")
+            worked, said = self._plugins.call(server, tool, arguments)
         except PluginError as e:
             store.finish_plugin_call(call, "failed")
             raise ToolError("The plugin didn't answer") from e

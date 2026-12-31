@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 from concurrent.futures import TimeoutError as TookTooLongError
 from typing import TYPE_CHECKING, Any
@@ -173,4 +174,6 @@ def _first(error: BaseException) -> str:
     """The error behind a group of them."""
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
-    return f"{type(error).__name__}: {error}"[:200]
+    # An address can have a key in it
+    words = re.sub(r"\w+://\S+", "its address", str(error))
+    return f"{type(error).__name__}: {words}"[:200]

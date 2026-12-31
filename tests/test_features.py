@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -823,8 +824,9 @@ def test_looking_back_reads_only_your_own_conversation_in_slack(shelf: World) ->
         shelf.ai.brain = replies(call(("look_back", {"query": words})), say("There."))
         shelf.ask("UANA", "What did I say back then?")
         (action,) = store.actions(store.recent_jobs(1)[0]["id"])
-        assert action.result
-        return str(action.result["messages"])
+        assert action.result and [*action.result] == ["found"], "nothing is kept"
+        found = [m for m in shelf.ai.requests[-1]["messages"] if m["role"] == "tool"]
+        return str(json.loads(found[-1]["content"])["messages"])
 
     assert "My zebra likes" in look_back("zebras park")
     assert "lion" not in look_back("lion parking")
@@ -873,7 +875,7 @@ def test_the_model_can_look_back(shelf: World) -> None:
     assert "Zoe" in shelf.ask("UANA", "What did I call my zebra?").text
     job = shelf.sherpa.store.recent_jobs(1)[0]["id"]
     (action,) = shelf.sherpa.store.actions(job)
-    assert action.result and "Zoe" in str(action.result["messages"])
+    assert action.result and action.result["found"]
     shelf.slack.say("UANA", "<@USHERPA> hello", channel="CGREET")
     shelf.settle()
     assert "look_back" not in offered()

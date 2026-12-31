@@ -128,6 +128,10 @@ class Tool(ABC):
         saved: dict[str, Any] = arguments.model_dump(mode="json")
         return saved
 
+    def worth_keeping(self, result: dict[str, Any]) -> dict[str, Any]:
+        """The part of a result that's saved with the record of what was done."""
+        return result
+
     def second_thoughts(self, turn: Turn, arguments: Any) -> str:  # noqa: ARG002
         """Why this shouldn't run as it is, in words for the model. Empty if it may."""
         return ""

@@ -59,8 +59,8 @@ def retell(model: Model, *, what: str, worked: bool, said: str, language: str) -
         )
     except Exception as e:
         logger.warning("Couldn't put a plugin's answer in words: %s", e)
-        return said[:MAX_RETOLD]
-    return reply.text.strip()[:MAX_RETOLD] or said[:MAX_RETOLD]
+        return f"It said: “{said[:MAX_RETOLD]}”"
+    return reply.text.strip()[:MAX_RETOLD] or f"It said: “{said[:MAX_RETOLD]}”"
 
 
 def translate(model: Model, text: str, language: str) -> str:

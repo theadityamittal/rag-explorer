@@ -97,10 +97,12 @@ def test_going_back_keeps_deleted_people_deleted(tmp_path: Path) -> None:
     store = Store(settings.database_path)
     for user, name in (("UANA", "Ana"), ("UBEN", "Ben")):
         store.add_person(user, name=name)
+    store.update_person("UBEN", facts=["Has a van", "Likes tea"])
     store.set("caught_up_at", 1.0)
     store.add_job(key="old", user_id="UBEN", kind="message", payload={"text": "hi"})
     store.back_up(settings.backup_dir / "sherpa-2027-01-03.db")
     store.erase_person("UANA")
+    store.forget_fact("UBEN", "Has a van")
     store.update_person("UBEN", name="Benjamin")
     store.close()
 
@@ -111,6 +113,8 @@ def test_going_back_keeps_deleted_people_deleted(tmp_path: Path) -> None:
     back = Store(settings.database_path)
     ana, ben = back.person("UANA"), back.person("UBEN")
     assert ana and ben and (ana.name, ben.name) == ("", "Ben")
+    assert ben.facts == ("Likes tea",)
+    assert "van" not in (tmp_path / "deleted.jsonl").read_text()
     assert back.get("caught_up_at") > 1.0, "or old messages would be answered again"
     assert back.claim_job() is None
     back.close()
@@ -138,6 +142,8 @@ def test_status_and_health(tmp_path: Path) -> None:
     assert job
     store.add_usage(job.id, tokens_in=1200, tokens_out=30, by="ollama/inkling")
     store.finish_job(job.id)
+    kept = [dict(r) for r in store._all("SELECT * FROM inbox")]
+    assert "secret" not in str(kept), "what was said goes once it's answered"
     words = status(settings, now=NOW)
     assert "1 answered or done, 0 failed" in words
     assert "ollama/inkling: 1 messages, 1,200 tokens in, 30 out" in words

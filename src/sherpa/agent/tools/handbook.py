@@ -30,6 +30,7 @@ class SearchHandbook(Tool):
         "have given. Use it before stating any fact about the organization."
     )
     arguments = SearchArguments
+    outside = True  # it may ask a search model, which can take seconds
 
     def available(self, turn: Turn) -> bool:  # noqa: ARG002
         return True

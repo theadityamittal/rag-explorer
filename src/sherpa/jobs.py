@@ -158,6 +158,8 @@ class Jobs:
             setup = self._store.setup()
             is_coordinator = self.is_coordinator(person.user_id)
             message = plain(job.payload["text"])
+            if self._is_about_a_call(job, message):
+                return
 
             if job.payload.get("files"):
                 self._take_files(job, person, is_coordinator=is_coordinator)
@@ -166,8 +168,6 @@ class Jobs:
             if self._handle_without_model(
                 job, message, setup, is_coordinator=is_coordinator
             ):
-                return
-            if self._is_about_a_call(job, message):
                 return
             if person.state in (PersonState.EXISTING, PersonState.WAITING) and not (
                 is_coordinator
@@ -236,6 +236,8 @@ class Jobs:
                 self._store.save_reply(
                     job.id, json.dumps({"text": answer.text, "blocks": blocks})
                 )
+                if answer.asks_for:
+                    self._store.show_call(answer.asks_for, asked_in=f"reply:{job.key}")
                 for role, text in (("user", message), ("assistant", answer.text)):
                     if turn.is_private:
                         self._store.add_message(job.user_id, role, text)
@@ -268,14 +270,17 @@ class Jobs:
         )
 
     def _is_about_a_call(self, job: Job, message: str) -> bool:
-        """A typed yes or no counts as much as a press. Anything else they write means
-        that the card may no longer be what they want, so it's off."""
+        """A typed yes or no counts as much as a press, if the card is the last thing
+        they were told. Anything else they write means that it may no longer be what
+        they want, so it's off."""
         word = message.casefold().strip(" .!")
         call = self._store.waiting_call(job.user_id)
         if call is None and job.tries > 1 and word in YES:
             call = self._store.unfinished_call(job.user_id)
         if call is None:
             return False
+        if word in YES | NO and not self._just_asked(job, call):
+            word = ""
         if word in YES:
             self._finish_call(job, call)
             return True
@@ -284,6 +289,17 @@ class Jobs:
             self._reply(job, "All right, I won't.")
             return True
         return False
+
+    def _just_asked(self, job: Job, call: PluginCall) -> bool:
+        """Whether a "yes" can only be about this card. It might answer a reminder."""
+        try:
+            said = self._slack.last_said(
+                job.payload["channel"], before=job.payload["ts"]
+            )
+        except Exception as e:
+            logger.warning("Couldn't see what they said yes to: %s", e)
+            return False
+        return said == call.asked_in
 
     def do_run_call(self, job: Job) -> None:
         """They pressed Yes."""
@@ -619,12 +635,19 @@ class Jobs:
         )
 
     def do_erase(self, job: Job) -> None:
+        used_plugins = self._store.has_used_plugins(job.user_id)
         self._store.erase_person(job.user_id, except_job=job.id)
         self._slack.post_once(
             key=f"job:{job.key}",
             channel=self._slack.open_dm(job.user_id),
             text="Done. I've deleted what I held about you. Backups keep it for up to a "
-            "week. If you write to me again, we start fresh.",
+            "week. "
+            + (
+                "What you had me pass to a plugin, it may still have. "
+                if used_plugins
+                else ""
+            )
+            + "If you write to me again, we start fresh.",
         )
 
     def _write_to(

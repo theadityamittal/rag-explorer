@@ -273,7 +273,7 @@ class Agent:
             tool=tool.definition.tool,
             pin=tool.definition.pin,
             arguments=arguments,
-            state="waiting",
+            state="drafted",  # until the card is saved with the reply
         )
         return ""
 
@@ -305,12 +305,12 @@ class Agent:
                 raise ToolError(
                     "That didn't work because of a technical problem"
                 ) from e
-            store.finish_action(action_id, result)
+            store.finish_action(action_id, tool.worth_keeping(result))
         else:
             with store.transaction():
                 action_id = start()
                 result = tool.run(turn, arguments)
-                store.finish_action(action_id, result)
+                store.finish_action(action_id, tool.worth_keeping(result))
         return json.dumps(result, ensure_ascii=False)
 
     def _replay(self, turn: Turn, action: Action) -> str:

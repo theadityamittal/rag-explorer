@@ -79,6 +79,9 @@ class Setup:
         there = getattr(self.settings(), name.lower())
         note = "Enter keeps the one you have" if there else "it won't show as you paste"
         typed = self.ask_secret(f"{question} ({note}): ").strip()
+        while typed and not envfile.can_hold(typed):
+            print("  That has quotes or line breaks that can't be saved. Once more:")
+            typed = self.ask_secret(f"{question}: ").strip()
         if typed:
             self.changed[name] = typed
 
@@ -242,7 +245,7 @@ class Setup:
                 "Search by meaning finds “where do I leave my car” under Parking, in any\n"
                 "language. Which model should do that?",
                 options,
-                kinds.index(now) if now in kinds else 0,
+                self._search_now(kinds, now),
             )
         ]
         if picked == OFF:
@@ -250,12 +253,22 @@ class Setup:
         elif picked:
             self._service("SEARCH", picked, is_new=picked != now)
         else:
-            for name in ("PROVIDER", "MODEL", "API_KEY", "BASE_URL"):
-                self.changed[f"SEARCH_{name}"] = ""
+            if now:  # what's left of another service. A model named by hand stays
+                for name in ("PROVIDER", "MODEL", "API_KEY", "BASE_URL"):
+                    self.changed[f"SEARCH_{name}"] = ""
             if settings.ai_provider == "ollama":
-                self._download(settings, DEFAULTS["ollama"])
+                self._download(settings, settings.search_model or DEFAULTS["ollama"])
             works, words = _finds(self.settings())
             print(f"  {'✓' if works else '✗'} {words}")
+
+    def _search_now(self, kinds: list[str], now: str) -> int:
+        """Where Enter leaves things as they are."""
+        try:
+            is_off = search_choice(self.settings()) is None
+        except AIError:
+            is_off = False
+        kind = OFF if is_off else now
+        return kinds.index(kind) if kind in kinds else 0
 
     def vectors(self) -> None:
         """Where search by meaning keeps its numbers."""
@@ -282,9 +295,11 @@ class Setup:
         ]
         if not picked:
             self._no_vector_store()
+            _say_what_stays(now)
             return
         if picked != now:
             self._no_vector_store()
+            _say_what_stays(now)
         self.changed["VECTOR_STORE"] = picked
 
         def ask() -> None:
@@ -318,7 +333,7 @@ class Setup:
         self.changed["COMPOSE_PROFILES"] = ""
 
     def backup(self) -> None:
-        kinds = ["", "ollama", "gemini", "openai", "compatible"]
+        kinds = ["", "ollama", "gemini", "openai", "compatible", "litellm"]
         now = self.settings().backup_ai_provider
         picked = kinds[
             self.choose(
@@ -330,6 +345,7 @@ class Setup:
                     ("Gemini", ""),
                     ("OpenAI", ""),
                     ("Another service", ""),
+                    ("LiteLLM", ""),
                 ],
                 kinds.index(now) if now in kinds else 0,
             )
@@ -339,6 +355,14 @@ class Setup:
         else:
             for name in ("PROVIDER", "MODEL", "API_KEY", "BASE_URL"):
                 self.changed[f"BACKUP_AI_{name}"] = ""
+
+
+def _say_what_stays(store: str) -> None:
+    if store:
+        print(
+            f"  The numbers in {store.capitalize()} stay there. To remove them, delete "
+            "what starts with sherpa_ in it."
+        )
 
 
 def _answers(settings: Settings) -> tuple[bool, str]:
