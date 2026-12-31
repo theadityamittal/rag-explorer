@@ -12,7 +12,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from slack_bolt import App
-from slack_sdk.errors import SlackApiError
+from slack_sdk.errors import SlackApiError, SlackClientError
 
 from sherpa.jobs import CARRY_ON
 from sherpa.report import as_rows
@@ -49,6 +49,14 @@ def build_app(
     def add(**job: Any) -> None:
         if store.add_job(**job):
             wake()
+
+    def confirm(**message: Any) -> None:
+        """Say that a press worked. It did even if this doesn't go out, and an error
+        here would show the person that it hadn't."""
+        try:
+            slack.post_once(**message)
+        except (SlackClientError, OSError) as e:
+            logger.warning("Couldn't confirm a press: %s", e)
 
     # --- Events ---
 
@@ -157,7 +165,7 @@ def build_app(
     def on_no_check_ins(ack: Ack, body: Body) -> None:
         ack()
         store.update_person(body["user"]["id"], check_ins_off=True)
-        slack.post_once(
+        confirm(
             key=f"check_ins_off:{body['message']['ts']}",
             channel=body["channel"]["id"],
             text="All right, no more check-ins. I'm here whenever you write.",
@@ -180,7 +188,7 @@ def build_app(
         draft = store.introduction(int(body["actions"][0]["value"]))
         if draft and draft.user_id == body["user"]["id"]:
             store.move_introduction(draft.id, old="draft", new="discarded")
-            slack.post_once(
+            confirm(
                 key=f"introduction_discarded:{draft.id}",
                 channel=body["channel"]["id"],
                 thread_ts=body["message"].get("thread_ts", ""),
@@ -228,7 +236,13 @@ def build_app(
         saved_answer = (values["saved_answer"]["value"].get("value") or "").strip()
         is_shared = bool(values["share"]["value"].get("selected_options"))
         if is_shared and question:
-            asker = slack.user(question.user_id)
+            try:
+                asker = slack.user(question.user_id)
+            except (SlackClientError, OSError) as e:
+                logger.warning("Couldn't look up who asked: %s", e)
+                again = "Slack didn't answer. Press Send once more."
+                ack(response_action="errors", errors={"answer": again})
+                return
             errors = {
                 block: f"Others will read this, and it has {asker.name}'s name in it."
                 for block, words in (

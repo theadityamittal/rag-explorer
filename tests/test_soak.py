@@ -148,6 +148,15 @@ def _check(world: World, people: list[str], asked: list[Message]) -> None:
             if m.metadata.get("event_payload", {}).get("key")
             in (f"reply:{key}", f"failed:{key}")
         ]
+        if not found:
+            # Slack refused to close the live message with its key, twice. The answer
+            # is on screen all the same, in the message Sherpa tried to close
+            live = {
+                args["ts"]
+                for method, args in slack.calls
+                if method == "chat.stopStream" and f"reply:{key}" in str(args)
+            }
+            found = [m for m in slack.messages if m.ts in live and m.text]
         assert len(found) == 1, (message, row["status"], row["error"], found)
         assert found[0].thread_ts == thread
         assert (row["status"] == "failed") == (found[0].text == jobs.FAILED)

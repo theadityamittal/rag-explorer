@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -291,12 +290,13 @@ class LiveReply:
             logger.info("Couldn't add to the live message: %s", e)
             return False
         # From here the answer is on their screen, so it must not be posted again
-        try:
-            self._stream.stop(blocks=blocks, metadata=_mark(key))
-        except SlackApiError as e:
-            logger.warning("Slack didn't close the live message properly: %s", e)
-            with contextlib.suppress(SlackApiError):
-                self._stream.stop()
+        full: dict[str, Any] = {"blocks": blocks, "metadata": _mark(key)}
+        for extras in (full, full, {}):  # once more, then without the buttons
+            try:
+                self._stream.stop(**extras)
+                break
+            except SlackApiError as e:
+                logger.warning("Slack didn't close the live message: %s", e)
         return True
 
 
