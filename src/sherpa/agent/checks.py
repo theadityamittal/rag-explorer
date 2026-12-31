@@ -20,6 +20,7 @@ EMPTY = "Sorry, I couldn't put an answer together. Could you ask that another wa
 _MARKS = re.compile(r"\s?\[(\d{1,3}(?:\s*[,;]\s*\d{1,3})*)\](?!\()")
 _LINK = re.compile(r"\[([^\]]*)\]\((\S+?)\)")
 _PING = re.compile(r"<!(\w+)[^>]*>")  # <!channel> would notify everyone
+_SLACK_LINK = re.compile(r"<(https?://[^\s|>]+)\|([^>]*)>")
 _ADDRESS = re.compile(r"(?<![\w(])<?(https?://[^\s<>)\]]+)>?")
 
 
@@ -34,6 +35,7 @@ def finish(text: str, *, passages: dict[int, Passage], shown: str) -> str:
         return ""
 
     body = _MARKS.sub(note, text)
+    body = _SLACK_LINK.sub(r"[\2](\1)", body)
     body = _LINK.sub(lambda m: m[0] if _known(m[2], shown) else m[1], body)
     body = _ADDRESS.sub(
         lambda m: m[0] if _known(m[1], shown) else "(link removed)", body

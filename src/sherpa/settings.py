@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     ai_api_key: str = Field(default="", repr=False)
     ai_base_url: str = ""
     ai_timeout: float = 0  # seconds
+    ollama_url: str = "http://localhost:11434"  # compose.yaml sets this for Docker
     ai_think: str = ""  # "off" is faster, "on" more careful, empty is up to the model
     ai_context: int = 16_384  # tokens a model on this computer must be able to hold
 

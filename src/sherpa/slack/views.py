@@ -359,15 +359,20 @@ def setup_form(
         "check_ins": "Check in with volunteers who go quiet",
         "weekly_summary": "Send the coordinator a summary every Monday",
     }
+    details: dict[str, str] = {}
     if backup_ai:
-        options["backup_ai"] = (
-            f"If the AI fails, use {backup_ai.model}. Messages then go to "
-            f"{backup_ai.goes_to}"
-        )[:75]
+        options["backup_ai"] = "Use the backup AI when the first one fails"
+        details["backup_ai"] = f"Messages then go to {backup_ai.goes_to}"[:75]
     chosen = [n for n in options if getattr(setup, n)]
 
     def option(name: str) -> Block:
-        return {"text": {"type": "plain_text", "text": options[name]}, "value": name}
+        chosen: Block = {
+            "text": {"type": "plain_text", "text": options[name]},
+            "value": name,
+        }
+        if name in details:
+            chosen["description"] = {"type": "plain_text", "text": details[name]}
+        return chosen
 
     place = slots[0].place if slots else ""
     minutes = slots[0].minutes if slots else 60

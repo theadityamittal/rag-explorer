@@ -108,6 +108,8 @@ PASSAGES = {
         ("See https://evil.example/x now", "See (link removed) now"),
         ("See [this](https://evil.example)", "See this"),
         ("Hi <!channel>", "Hi @channel"),
+        ("See <https://r.org/visit|our page>", "See [our page](https://r.org/visit)"),
+        ("See <https://evil.example/|this>", "See this"),
         ("  ", checks.EMPTY),
         ("[1]", checks.EMPTY),
     ],
@@ -435,6 +437,10 @@ def test_the_link_holds_the_whole_app(
     link = capsys.readouterr().out.strip()
     query = parse_qs(urlparse(link).query)
     assert json.loads(query["manifest_json"][0]) == cli.manifest()
+
+    assert _command(shelf, monkeypatch, "link", "--plain") == 0
+    plain = capsys.readouterr().out
+    assert "agent_view" not in plain and "assistant%3Awrite" not in plain
 
 
 def test_the_trace_has_no_message_text(

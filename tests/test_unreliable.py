@@ -7,6 +7,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from slack_sdk.errors import SlackApiError, SlackRequestError
 
 from sherpa import jobs
 from sherpa.store import Store
@@ -159,6 +160,44 @@ def test_an_ai_service_that_stays_down(shelf: World) -> None:
     shelf.pass_time(minutes=1)
     summary = shelf.slack.seen_by(COORDINATOR)[-1].text
     assert "couldn't answer because of an error: 1" in summary
+
+
+def test_a_setup_that_cannot_be_saved_is_not_silent(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_: str) -> None:
+        raise SlackRequestError("private channel")
+
+    monkeypatch.setattr(world.sherpa.services.slack, "join", refuse)
+    world.set_up()
+    assert "couldn't save the setup" in world.slack.seen_by(COORDINATOR)[-1].text
+
+
+@pytest.mark.parametrize("problem", ["invalid_blocks", "invalid_metadata_format"])
+def test_a_live_message_slack_will_not_close_is_not_sent_twice(
+    shelf: World, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    from slack_sdk.web.chat_stream import ChatStream
+
+    close = ChatStream.stop
+
+    def picky(self: ChatStream, **options: Any) -> Any:
+        if options:
+            raise SlackApiError(problem, {"error": problem})
+        return close(self)
+
+    shelf.onboard("UANA", "Ana")
+    monkeypatch.setattr(ChatStream, "stop", picky)
+    shelf.ask("UANA", PARKING)
+    assert answers(shelf, "UANA", "library's lot") == 1
+
+
+def test_a_second_look_that_comes_back_empty_keeps_the_first_answer(
+    shelf: World,
+) -> None:
+    shelf.onboard("UANA", "Ana")
+    with_brain(shelf, replies(say("Your next step is the policies."), say("")))
+    assert "the policies" in shelf.ask("UANA", "What is my step?").text
 
 
 def test_a_message_that_always_brings_it_down_is_given_up(

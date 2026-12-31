@@ -7,11 +7,12 @@ services:
     env_file: .env
     environment:
       DATA_DIR: /data
+      # Ollama on this computer, seen from inside the container
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
     volumes:
       - data:/data
     restart: unless-stopped
     stop_grace_period: 45s # finish the message being answered
-    # So a model on this computer can be reached at http://host.docker.internal
     extra_hosts:
       - host.docker.internal:host-gateway
 

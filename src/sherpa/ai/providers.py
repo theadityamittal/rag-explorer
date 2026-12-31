@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from sherpa.ai.backup import WithBackup
 from sherpa.ai.model import AIError, Model
@@ -33,8 +34,7 @@ class Provider:
 
 PROVIDERS = {
     "ollama": Provider(
-        goes_to="this computer",
-        base_url="http://localhost:11434",
+        goes_to="",
         model="qwen3.5:9b",
         needs_key=False,
         timeout=300,
@@ -68,7 +68,12 @@ class Choice:
 
     @property
     def goes_to(self) -> str:
-        return PROVIDERS[self.provider].goes_to or self.base_url or self.model
+        if known := PROVIDERS[self.provider].goes_to:
+            return known
+        host = urlparse(self.base_url or "").hostname or self.model
+        if host in ("localhost", "127.0.0.1", "::1", "host.docker.internal"):
+            return "this computer"
+        return host
 
 
 def first_choice(settings: Settings) -> Choice:
@@ -77,7 +82,7 @@ def first_choice(settings: Settings) -> Choice:
         settings.ai_model,
         settings.ai_base_url,
         settings.ai_api_key,
-        settings.ai_timeout,
+        settings,
         prefix="AI",
     )
 
@@ -90,13 +95,18 @@ def backup_choice(settings: Settings) -> Choice | None:
         settings.backup_ai_model,
         settings.backup_ai_base_url,
         settings.backup_ai_api_key,
-        settings.ai_timeout,
+        settings,
         prefix="BACKUP_AI",
     )
 
 
 def _choice(
-    provider: str, model: str, base_url: str, api_key: str, timeout: float, prefix: str
+    provider: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    settings: Settings,
+    prefix: str,
 ) -> Choice:
     known = PROVIDERS.get(provider)
     if known is None:
@@ -108,8 +118,17 @@ def _choice(
         raise AIError(f"{prefix}_API_KEY is missing, and {provider} needs one")
     if provider == "compatible" and not base_url:
         raise AIError(f"{prefix}_BASE_URL is missing: the address of the service")
+    if base_url and provider in ("gemini", "openai"):
+        # Left over from another provider, it would get this one's key and messages
+        raise AIError(f"Remove {prefix}_BASE_URL: {provider} has its own address")
+    if provider == "ollama":
+        base_url = base_url or settings.ollama_url
     return Choice(
-        provider, model, base_url or known.base_url, api_key, timeout or known.timeout
+        provider,
+        model,
+        base_url or known.base_url,
+        api_key,
+        settings.ai_timeout or known.timeout,
     )
 
 

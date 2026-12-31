@@ -57,6 +57,10 @@ class Ollama:
             request["think"] = self._think
         answer = self._post("/api/chat", request)
 
+        if answer.get("prompt_eval_count", 0) >= self._context - 1:
+            # Versions of Ollama that don't know "truncate" cut the start off
+            raise AIError("the prompt didn't fit. Raise AI_CONTEXT, or update Ollama")
+
         message = answer["message"]
         return Reply(
             text=message.get("content") or "",

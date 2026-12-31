@@ -46,6 +46,14 @@ FAILED = (
     "Sorry, something went wrong on my side and I couldn't answer that. Please send it "
     "again in a few minutes."
 )
+_FAILED_FOR = {
+    "setup": "Sorry, I couldn't save the setup because of an error. Please open the "
+    "form and try again.",
+    "question_answered": "Sorry, your answer didn't reach them because of an error. "
+    "Please answer them directly.",
+    "introduction": "Sorry, I couldn't post your introduction because of an error.",
+    "read_website": "Sorry, I couldn't read the website because of an error.",
+}
 NOT_SET_UP = (
     "Hi! I'm Sherpa, and I'll help you get started here. I'm still being set up, so "
     "I'll write to you as soon as I'm ready."
@@ -278,6 +286,14 @@ class Jobs:
                 thread_ts=job.payload["thread_ts"],
                 text=FAILED,
             )
+        elif job.kind in _FAILED_FOR:
+            to = job.payload.get("by") or job.payload.get("tell") or job.user_id
+            if to != SYSTEM:
+                self._slack.post_once(
+                    key=f"failed:{job.key}",
+                    channel=self._slack.open_dm(to),
+                    text=_FAILED_FOR[job.kind],
+                )
 
     # --- Files -----------------------------------------------------------------
 
@@ -331,7 +347,8 @@ class Jobs:
         self._store.add_person(job.user_id)
         person = self._store.person(job.user_id)
         assert person is not None
-        if person.last_heard_at or self._store.steps(job.user_id):
+        was_waiting = bool(person.last_heard_at) and person.state == PersonState.WAITING
+        if (person.last_heard_at and not was_waiting) or self._store.steps(job.user_id):
             return  # they wrote first
         setup = self._store.setup()
         self._store.update_person(
@@ -351,6 +368,11 @@ class Jobs:
             "helps new volunteers get started. I can put together a plan for you, answer "
             "questions and book your orientation.\n\nWhich role or team are you joining?"
         )
+        if was_waiting:
+            text = (
+                f"Hi{name}, I'm ready now, thanks for waiting. Which role or team are "
+                "you joining? You can also ask me anything."
+            )
         self._write_to(job, text)
 
     def do_restart(self, job: Job) -> None:
@@ -740,6 +762,8 @@ class Jobs:
             )
         elif channel is None:
             text = "That channel isn't on the list any more, so I didn't post it."
+        elif draft.state == "discarded":
+            text = "There's a newer draft of that, so I didn't post this one."
         elif not self._store.move_introduction(draft.id, old="draft", new="posting"):
             return
         else:

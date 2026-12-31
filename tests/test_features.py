@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from slack_sdk.errors import SlackRequestError
 
 from sherpa.models import PersonState
 from tests.simulator.world import COORDINATOR
@@ -31,8 +32,9 @@ def test_volunteers_who_join_before_setup_are_greeted_after_it(world: World) -> 
     assert "still being set up" in world.ask("UANA", "Hello?").text
 
     world.set_up()
-    # Ana wrote already, so she isn't greeted as if she hadn't
+    # Ana wrote already and was promised word
     assert "welcome to" not in texts(world.slack.seen_by("UANA"))
+    assert "Hi Ana, I'm ready now" in world.slack.seen_by("UANA")[-1].text
 
     world.slack.join("UBEN", "Ben")
     world.settle()
@@ -248,6 +250,23 @@ def test_a_name_never_gets_into_a_saved_answer(shelf: World) -> None:
     shelf.onboard("UBEN", "Ben")
     assert "Dogs are fine." in shelf.ask("UBEN", "Can I bring my dog?").text
     assert "tonight" not in str(shelf.ai.requests[-1]["messages"])
+
+
+@pytest.mark.parametrize(
+    ("words", "is_named"),
+    [
+        ("ana asked about dogs", True),
+        ("Tell Ms Garcia it's fine", True),
+        ("Bananas are welcome", False),
+        ("Will volunteers need boots?", False),
+        ("You may bring what you will.", False),
+        ("Ask Will about boots", True),
+    ],
+)
+def test_names_are_told_from_words(words: str, is_named: bool) -> None:
+    from sherpa.slack.app import _names
+
+    assert _names("Ana Garcia Will", words) == is_named
 
 
 def test_an_answer_stays_private_unless_shared(shelf: World) -> None:
@@ -661,6 +680,29 @@ def test_a_withdrawn_time_reopens_its_step(shelf: World) -> None:
     shelf.settle()
     assert not shelf.booking("UANA")
     assert _states(shelf)["orientation"] == "pending"
+
+
+def test_a_booking_stands_when_the_file_cannot_be_sent(
+    shelf: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(**_: object) -> None:
+        raise SlackRequestError("no uploads")
+
+    shelf.onboard("UANA", "Ana")
+    monkeypatch.setattr(shelf.sherpa.services.slack, "send_file", refuse)
+    shelf.ask("UANA", "Book me for orientation")
+    assert shelf.booking("UANA") and _states(shelf)["orientation"] == "done"
+    assert "couldn't be sent" in shelf.ai.requests[-1]["messages"][-1]["content"]
+
+
+def test_old_conversations_are_forgotten(shelf: World) -> None:
+    request = _ask_a_person(shelf)
+    _answer(shelf, request, "Yes.", share=False)
+    shelf.pass_time(days=91)
+    store = shelf.sherpa.store
+    assert "dog" not in str(store.recent_messages("UANA"))
+    assert store.question(1) is None
+    assert store.person("UANA")
 
 
 # --- Languages -----------------------------------------------------------------

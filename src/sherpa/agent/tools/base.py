@@ -89,11 +89,9 @@ class Tool(ABC):
 
     def schema(self, turn: Turn) -> dict[str, Any]:  # noqa: ARG002
         """The tool in the chat completions format."""
-        parameters = self.arguments.model_json_schema()
-        parameters.pop("title", None)
-        parameters.pop("description", None)
-        for prop in parameters.get("properties", {}).values():
-            prop.pop("title", None)
+        full = self.arguments.model_json_schema()
+        full.pop("description", None)
+        parameters = _plain(full, full.get("$defs", {}))
         return {
             "type": "function",
             "function": {
@@ -106,3 +104,28 @@ class Tool(ABC):
     @abstractmethod
     def run(self, turn: Turn, arguments: Any) -> dict[str, Any]:
         """Do it and say what happened. Raise ToolError if it can't be done."""
+
+
+_NOT_EVERYWHERE = ("$defs", "title", "additionalProperties", "default", "format")
+
+
+def _plain(schema: Any, shared: dict[str, Any]) -> Any:
+    """The schema with nothing but the basics, which every service understands.
+
+    Some refuse a request over a keyword they don't know. Nothing is lost: arguments
+    are checked against the full schema when they come back.
+    """
+    if isinstance(schema, list):
+        return [_plain(s, shared) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if ref := schema.get("$ref"):
+        schema = {**shared[ref.rsplit("/", 1)[-1]], **schema}
+        del schema["$ref"]
+    return {
+        k: {name: _plain(prop, shared) for name, prop in v.items()}
+        if k == "properties"
+        else _plain(v, shared)
+        for k, v in schema.items()
+        if k not in _NOT_EVERYWHERE
+    }

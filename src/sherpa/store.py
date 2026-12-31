@@ -449,13 +449,22 @@ class Store:
             self._stamp(),
         )
 
-    def recent_messages(self, user_id: str, limit: int = 20) -> list[dict[str, str]]:
+    def recent_messages(
+        self, user_id: str, limit: int = 20, max_chars: int = 12_000
+    ) -> list[dict[str, str]]:
+        """The end of the conversation, as much as leaves a small model some room."""
         rows = self._all(
             "SELECT role, text FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
             user_id,
             limit,
         )
-        return [{"role": r["role"], "content": r["text"]} for r in reversed(rows)]
+        kept = []
+        for row in rows:  # the newest first
+            max_chars -= len(row["text"])
+            if max_chars < 0:
+                break
+            kept.append({"role": row["role"], "content": row["text"]})
+        return kept[::-1]
 
     def last_message_at(self, user_id: str) -> datetime | None:
         row = self._one(
@@ -751,7 +760,11 @@ class Store:
         return gone.rowcount == 1
 
     def add_introduction(self, *, user_id: str, channel_id: str, text: str) -> int:
-        """Save a draft. It replaces an earlier draft that wasn't posted."""
+        """Save a draft. It replaces an earlier draft that wasn't posted, unless it's
+        the same one again, after a crash."""
+        old = self.draft_introduction(user_id)
+        if old and (old.channel_id, old.text) == (channel_id, text):
+            return old.id
         with self.transaction() as db:
             db.execute(
                 "UPDATE introductions SET state = 'discarded' "
@@ -818,11 +831,27 @@ class Store:
     # --- Housekeeping ----------------------------------------------------------
 
     def clean_up(self) -> None:
-        """Forget conversations after 90 days and finished jobs after 30."""
+        """Forget what was said after 90 days, and finished jobs after 30."""
         now = self._now()
         with self.transaction() as db:
             db.execute(
                 "DELETE FROM messages WHERE created_at < ?",
+                (_text(now - timedelta(days=90)),),
+            )
+            db.execute(
+                "DELETE FROM questions WHERE answer IS NOT NULL AND created_at < ?",
+                (_text(now - timedelta(days=90)),),
+            )
+            db.execute(
+                "DELETE FROM introductions WHERE state != 'posted' AND created_at < ?",
+                (_text(now - timedelta(days=90)),),
+            )
+            db.execute(
+                "UPDATE introductions SET text = '' WHERE created_at < ?",
+                (_text(now - timedelta(days=90)),),
+            )
+            db.execute(
+                "DELETE FROM reminders WHERE state = 'sent' AND due_at < ?",
                 (_text(now - timedelta(days=90)),),
             )
             month_ago = _text(now - timedelta(days=30))

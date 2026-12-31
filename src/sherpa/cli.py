@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("sherpa")
 
+AGENT_SCOPE = "assistant:write"  # optional: Sherpa works without it
 TOO_SLOW = 45  # seconds for one message
 
 
@@ -41,7 +42,12 @@ def main(arguments: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("run", help="start Sherpa (the default)")
     commands.add_parser("check", help="test the keys and permissions")
-    commands.add_parser("link", help="print the link that creates the Slack app")
+    link = commands.add_parser("link", help="print the link that creates the Slack app")
+    link.add_argument(
+        "--plain",
+        action="store_true",
+        help="without Slack's agent features, for a workspace that refuses them",
+    )
     commands.add_parser("demo", help="a scripted tour in the terminal, no keys needed")
     commands.add_parser("chat", help="talk to it in the terminal with your AI key")
     trace = commands.add_parser("trace", help="show what it did for recent messages")
@@ -60,7 +66,7 @@ def main(arguments: list[str] | None = None) -> int:
         case "check":
             return check(settings)
         case "link":
-            print(app_link())
+            print(app_link(plain=options.plain))
             return 0
         case "demo":
             return demo()
@@ -150,9 +156,16 @@ def manifest() -> dict[str, Any]:
     return found
 
 
-def app_link() -> str:
+def app_link(*, plain: bool = False) -> str:
     """Opens Slack's "create an app" page with everything filled in."""
-    compact = json.dumps(manifest(), separators=(",", ":"))
+    app = manifest()
+    if plain:
+        del app["features"]["agent_view"]
+        app["oauth_config"]["scopes"]["bot"].remove(AGENT_SCOPE)
+        app["settings"]["event_subscriptions"]["bot_events"].remove(
+            "agent_session_stopped"
+        )
+    compact = json.dumps(app, separators=(",", ":"))
     return f"https://api.slack.com/apps?new_app=1&manifest_json={quote(compact)}"
 
 
@@ -179,7 +192,7 @@ def _check_bot_token(settings: Settings) -> tuple[bool, str]:
     headers = {k.lower(): v for k, v in response.headers.items()}
     granted = set(str(headers.get("x-oauth-scopes", "")).replace(" ", "").split(","))
     wanted = set(manifest()["oauth_config"]["scopes"]["bot"])
-    if missing := sorted(wanted - granted):
+    if missing := sorted(wanted - granted - {AGENT_SCOPE}):
         return False, (
             f"SLACK_BOT_TOKEN: works, but lacks {', '.join(missing)}. Reinstall the "
             "app to the workspace from its settings page."

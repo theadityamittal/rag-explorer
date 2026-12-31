@@ -14,8 +14,9 @@ Each organization runs its own copy, on a computer that stays on, with an AI mod
 See what a conversation looks like, with no keys and no Slack:
 
 ```bash
-pip install git+https://github.com/theadityamittal/sherpa
-sherpa demo
+git clone https://github.com/theadityamittal/sherpa && cd sherpa
+docker compose build && touch .env
+docker compose run --rm sherpa demo
 ```
 
 ## What it does
@@ -45,7 +46,7 @@ cp .env.example .env
 docker compose build
 ```
 
-**2. Create the Slack app.** This prints a link that opens Slack with everything filled in. Choose your workspace, then **Create**.
+**2. Create the Slack app.** This prints a link that opens Slack with everything filled in. Choose your workspace, then **Create**. If Slack refuses it, add `--plain` for a version without Slack's newer agent features.
 
 ```bash
 docker compose run --rm sherpa link
@@ -64,12 +65,22 @@ docker compose run --rm sherpa check
 docker compose up -d
 ```
 
-**6. In Slack, open Sherpa, go to its Home tab and press Set up.** Anyone who joins the workspace from then on gets a hello. People who are already there are left alone unless they write first.
+**6. In Slack, open Sherpa, go to its Home tab and press Set up.** An owner or admin of the workspace does this. Anyone who joins the workspace from then on gets a hello. People who are already there are left alone unless they write first.
 
 <details>
 <summary><b>Without Docker</b></summary>
 
-With Python 3.12 or newer, `pip install .` and then `sherpa link`, `sherpa check` and `sherpa run`. The database goes in a folder called `data`.
+You need Python 3.12 or newer. In the `sherpa` folder:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install .
+.venv/bin/sherpa link
+.venv/bin/sherpa check
+.venv/bin/sherpa run
+```
+
+The database goes in a folder called `data`. Sherpa stops when you close the window, unless you set it up as a service.
 
 </details>
 
@@ -107,7 +118,7 @@ A model should pass nine in ten, and every one about safety and about admitting 
 <details>
 <summary><b>A backup for when the AI fails</b></summary>
 
-Set `BACKUP_AI_PROVIDER` and its key, and Sherpa can ask a second model when the first is down or too slow. It does nothing until a coordinator ticks the box for it in Sherpa's setup form in Slack, because messages then go to the backup's company. The Home tab always shows where messages go, and the Monday summary counts how many went to the backup.
+Set `BACKUP_AI_PROVIDER` and its key, and Sherpa can ask a second model when the first is down or too slow. It does nothing until a coordinator ticks the box for it in Sherpa's setup form in Slack, because messages then go to the backup's company. Coordinators always see on the Home tab where messages go, and the Monday summary counts how many went to the backup.
 
 </details>
 
@@ -120,7 +131,7 @@ Set `BACKUP_AI_PROVIDER` and its key, and Sherpa can ask a second model when the
 
 ### What happens to people's messages
 
-Messages to Sherpa are stored on your computer for 90 days. With Ollama the AI runs there too, so apart from Slack nobody else sees them. With a cloud service they're sent to that company, so read its terms on how it uses them. Free plans often allow training on what you send. Coordinators see a volunteer's role, progress, bookings, when they last wrote and the questions passed on, but not the conversation. Anyone can write "delete my data" to Sherpa.
+What people write to Sherpa is kept on your computer for 90 days. Their name, role, plan, bookings and the few facts it noted stay until they ask to be deleted. With Ollama the AI runs there too, so apart from Slack nobody else sees them. With a cloud service they're sent to that company, so read its terms on how it uses them. Free plans often allow training on what you send. Coordinators see a volunteer's role, progress, bookings, when they last wrote and the questions passed on, but not the conversation. Anyone can write "delete my data" to Sherpa.
 
 ## How it works
 

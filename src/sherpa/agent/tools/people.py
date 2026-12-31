@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
+from slack_sdk.errors import SlackClientError
 
 from sherpa import planning
 from sherpa.agent.tools.base import Arguments, Tool, ToolError, Turn
@@ -18,6 +20,8 @@ from sherpa.store import NotAvailableError
 
 if TYPE_CHECKING:
     from sherpa.models import Channel, Slot
+
+logger = logging.getLogger(__name__)
 
 MAX_REMINDERS = 10
 
@@ -114,7 +118,8 @@ class DraftIntroduction(Tool):
         draft_id = turn.store.add_introduction(
             user_id=turn.person.user_id, channel_id=channel.id, text=arguments.text
         )
-        turn.slack.post(
+        turn.slack.post_once(
+            key=f"draft:{draft_id}",
             channel=turn.person.channel_id,
             thread_ts=turn.thread_ts,
             text=f"A draft introduction for #{channel.name}: {arguments.text}",
@@ -154,7 +159,12 @@ class BookOrientation(Tool):
             slot = turn.store.book(user_id=turn.person.user_id, slot_id=arguments.time)
         except NotAvailableError as e:
             raise ToolError(str(e)) from e
-        send_calendar_file(turn, slot)
+        try:
+            send_calendar_file(turn, slot)
+            note = "The calendar file has been sent. The link is for Google Calendar."
+        except (SlackClientError, OSError) as e:
+            logger.warning("The calendar file didn't go out: %s", e)
+            note = "The calendar file couldn't be sent, so give them the link."
         return {
             "booked": spoken(slot.starts_at, turn.person.time_zone),
             "minutes": slot.minutes,
@@ -162,8 +172,7 @@ class BookOrientation(Tool):
             "add_to_google_calendar": google_calendar_link(
                 slot, organization=turn.setup.organization
             ),
-            "note": "The calendar file has been sent. The link is for people who use "
-            "Google Calendar.",
+            "note": note,
             **_tick(turn, StepAbout.ORIENTATION),
         }
 

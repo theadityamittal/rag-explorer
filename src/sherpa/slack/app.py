@@ -227,15 +227,15 @@ def build_app(
         saved_as = values["question"]["value"]["value"].strip()
         saved_answer = (values["saved_answer"]["value"].get("value") or "").strip()
         is_shared = bool(values["share"]["value"].get("selected_options"))
-        asker = store.person(question.user_id) if question else None
-        if is_shared and asker:
+        if is_shared and question:
+            asker = slack.user(question.user_id)
             errors = {
                 block: f"Others will read this, and it has {asker.name}'s name in it."
                 for block, words in (
                     ("question", saved_as),
                     ("saved_answer", saved_answer or answer),
                 )
-                if _names(asker.name, words)
+                if _names(f"{asker.name} {asker.real_name}", words)
             }
             if errors:
                 ack(response_action="errors", errors=errors)
@@ -263,10 +263,24 @@ def build_app(
     return app
 
 
+# Names that are also everyday words. These count only with a capital in mid-sentence
+_ALSO_WORDS = frozenset(
+    "will may mark grace hope joy faith art rose bill sue pat rob chance dawn summer "
+    "april june august guy drew gene jack max ray sky star sunny van an my so do".split()
+)
+
+
 def _names(name: str, words: str) -> bool:
     """Whether someone's name is in a text, as a word of its own."""
-    parts = [p for p in name.split() if len(p) > 1]
-    return any(re.search(rf"\b{re.escape(p)}\b", words) for p in parts)
+    for part in set(name.split()):
+        if len(part) < 2:
+            continue
+        if part.casefold() in _ALSO_WORDS:
+            if re.search(rf"(?<![.!?:] )(?<!^)\b{re.escape(part.title())}\b", words):
+                return True
+        elif re.search(rf"\b{re.escape(part)}\b", words, re.IGNORECASE):
+            return True
+    return False
 
 
 def _open(client: WebClient, body: Body, view: Body) -> None:

@@ -63,9 +63,9 @@ class Agent:
             [*store.recent_messages(turn.person.user_id)] if turn.is_private else []
         )
         exchange: list[dict[str, Any]] = [{"role": "user", "content": text}]
-        shown = [text, turn.setup.website]
+        shown = [text, turn.setup.website, *(m["content"] for m in history)]
         calls = 0
-        asked = False
+        asked, first_answer = False, ""
 
         # Look the message up before the model says a word. Small models often answer
         # from thin air rather than search, and for large ones it saves a round
@@ -101,6 +101,8 @@ class Agent:
                 said = checks.finish(
                     reply.text, passages=turn.passages, shown="\n".join(shown)
                 )
+                if asked and not reply.text.strip():
+                    said = first_answer  # nothing to add
                 has_sources = checks.SOURCES in said
                 if (
                     "?" in text
@@ -109,7 +111,7 @@ class Agent:
                     and not (has_sources or calls or asked)
                 ):
                     # A question answered with nothing to back it. Have it look again
-                    asked = True
+                    asked, first_answer = True, said
                     exchange += [
                         reply.as_message(),
                         {"role": "user", "content": LOOK_AGAIN},

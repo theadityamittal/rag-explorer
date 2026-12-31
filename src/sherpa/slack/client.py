@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,7 @@ class SlackUser:
     language: str = ""
     is_admin: bool = False
     is_person: bool = True  # not a bot, not a deactivated account
+    real_name: str = ""
 
 
 class Slack:
@@ -269,18 +271,9 @@ class LiveReply:
         """Send the answer, once."""
         if self._stream is not None and self._is_usable:
             before = self._store.begin_post(key=key, channel_id=self._channel)
-            if before == "new":
-                try:
-                    self._stream.append(
-                        chunks=[{"type": "markdown_text", "text": text}]
-                    )
-                    self._stream.stop(blocks=blocks, metadata=_mark(key))
-                except SlackApiError as e:
-                    # It may have gone out all the same, so posting looks first
-                    logger.info("Couldn't finish the live message: %s", e)
-                else:
-                    self._store.finish_post(key)
-                    return
+            if before == "new" and self._finish_live(text, blocks, key):
+                self._store.finish_post(key)
+                return
         self._slack.post_once(
             key=key,
             channel=self._channel,
@@ -288,6 +281,23 @@ class LiveReply:
             text=text,
             blocks=[*views.markdown(text), *blocks],
         )
+
+    def _finish_live(self, text: str, blocks: list[dict[str, Any]], key: str) -> bool:
+        """Put the answer in the live message. False means Slack didn't take it."""
+        assert self._stream is not None
+        try:
+            self._stream.append(chunks=[{"type": "markdown_text", "text": text}])
+        except SlackApiError as e:
+            logger.info("Couldn't add to the live message: %s", e)
+            return False
+        # From here the answer is on their screen, so it must not be posted again
+        try:
+            self._stream.stop(blocks=blocks, metadata=_mark(key))
+        except SlackApiError as e:
+            logger.warning("Slack didn't close the live message properly: %s", e)
+            with contextlib.suppress(SlackApiError):
+                self._stream.stop()
+        return True
 
 
 def _mark(key: str) -> dict[str, Any]:
@@ -306,6 +316,7 @@ def _user(raw: dict[str, Any]) -> SlackUser:
         or profile.get("real_name")
         or raw.get("real_name")
         or "",
+        real_name=profile.get("real_name") or raw.get("real_name") or "",
         time_zone=raw.get("tz") or "UTC",
         language=LANGUAGES.get((raw.get("locale") or "")[:2], ""),
         is_admin=bool(raw.get("is_admin") or raw.get("is_owner")),

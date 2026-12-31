@@ -43,11 +43,12 @@ def change_remaining(steps: list[Step], wanted: list[Step]) -> list[Step]:
 
 def tick(steps: list[Step], about: StepAbout, note: str = "") -> list[Step]:
     """Finish the step a tool has just taken care of, wherever it is in the plan."""
+    first = next(
+        (s.id for s in steps if s.about == about and s.state != StepState.DONE), None
+    )
     return _tidy(
         [
-            replace(s, state=StepState.DONE, note=note)
-            if s.about == about and s.state != StepState.DONE
-            else s
+            replace(s, state=StepState.DONE, note=note) if s.id == first else s
             for s in steps
         ]
     )

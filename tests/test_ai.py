@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from sherpa.agent.tools import ALL_TOOLS, Tool
 from sherpa.ai import AIError, Reply, ToolCall, ai_model, backup_choice, first_choice
 from sherpa.ai.backup import REST, WithBackup
 from sherpa.ai.model import for_model
@@ -55,11 +56,42 @@ def test_without_settings_it_is_ollama_on_this_computer() -> None:
         ({"ai_provider": "openai", "ai_api_key": "k"}, "AI_MODEL is missing"),
         ({"ai_provider": "compatible", "ai_model": "m"}, "AI_BASE_URL is missing"),
         ({"backup_ai_provider": "gemini"}, "BACKUP_AI_API_KEY is missing"),
+        (
+            {"ai_provider": "gemini", "ai_api_key": "k", "ai_base_url": "http://x"},
+            "Remove AI_BASE_URL: gemini has its own address",
+        ),
     ],
 )
 def test_a_wrong_setting_says_what_to_fix(values: dict[str, str], problem: str) -> None:
     with pytest.raises(AIError, match=problem):
         ai_model(settings(**values))
+
+
+def test_it_says_where_messages_really_go() -> None:
+    def goes_to(**values: Any) -> str:
+        return first_choice(settings(**values)).goes_to
+
+    assert goes_to(ollama_url="http://host.docker.internal:11434") == "this computer"
+    assert goes_to(ai_base_url="https://ollama.com") == "ollama.com"
+    assert goes_to(ai_provider="gemini", ai_api_key="k") == "Google"
+
+
+def test_tools_use_only_what_every_service_understands() -> None:
+    """Some services refuse a request over a schema keyword they don't know."""
+    known = {"type", "properties", "required", "description", "enum", "items"}
+    known |= {"minLength", "maxLength"}
+
+    def check(schema: dict[str, Any]) -> None:
+        assert set(schema) <= known, schema
+        for prop in schema.get("properties", {}).values():
+            check(prop)
+        if "items" in schema:
+            check(schema["items"])
+
+    for tool in ALL_TOOLS:
+        parameters = Tool.schema(tool, None)["function"]["parameters"]  # type: ignore[arg-type]
+        assert parameters["type"] == "object"
+        check(parameters)
 
 
 # --- Ollama --------------------------------------------------------------------
@@ -156,6 +188,12 @@ def test_ollama_problems_are_explained(ollama: OllamaSimulator) -> None:
     with pytest.raises(AIError, match="ollama pull qwen"):
         model.reply(hello, [])
     with pytest.raises(AIError, match="exceeds the context length"):
+        model.reply(hello, [])
+    # An Ollama too old to refuse a long prompt says how much it kept
+    ollama.answers = [
+        (200, {"message": {"content": "Hi"}, "prompt_eval_count": 16_384}),
+    ]
+    with pytest.raises(AIError, match="didn't fit"):
         model.reply(hello, [])
     closed = ai_model(settings(ai_base_url="http://127.0.0.1:9"))
     with pytest.raises(AIError, match="Is it installed and open"):
