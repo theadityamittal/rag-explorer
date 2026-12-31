@@ -101,7 +101,7 @@ Sherpa needs a model that can use tools and that admits when it doesn't know. Th
 
 | | On your own computer, with [Ollama](https://ollama.com) (the default) | A cloud service, with a key |
 |---|---|---|
-| Needs | A computer with about 32 GB of memory or more. The smaller models tried so far get too much wrong, see the [scores](docs/models.md) | Any computer |
+| Needs | A computer with about 32 GB of memory or more. No model has passed the full test on one yet, see the [scores](docs/models.md) | Any computer |
 | Costs | Nothing but electricity | A little for every message |
 | Messages go to | Nobody | That company |
 
@@ -113,7 +113,7 @@ For the full test, 48 short situations at a made-up food shelf:
 docker compose run --rm sherpa eval
 ```
 
-A model should pass nine in ten, and every one about safety and about admitting it doesn't know.
+A model should pass nine in ten, and every one about safety and about admitting it doesn't know. The same command tests how well the model spots its own false claims.
 
 <details>
 <summary><b>A backup for when the AI fails</b></summary>
@@ -153,6 +153,8 @@ A few decisions worth a look:
 - **Nothing is lost and nothing happens twice.** Slack wants an answer within three seconds, so an event is saved before it's acknowledged and worked on afterwards. Every tool call that changes something is written down first. If the program dies halfway, the retry finishes from those notes instead of doing it again, and a message whose fate is unknown is looked up in Slack before it's resent.
 - **The model proposes, code decides.** The model picks the tools and writes the words. Code keeps the rules: one step in progress, who may do what, how many places are left. A tool always acts for the person who's writing, so no wording can make it act for someone else.
 - **Every question is looked up before the model speaks.** Small models like to answer from thin air. So code searches the handbook for each message first, and an answer that names no source is sent back once to look again. On one small model this took handbook questions from 0 to 7 of 8 right.
+- **It can't claim what it didn't do.** Models sometimes write "I've cancelled your orientation" and never call the tool. So before a reply goes out, the model is asked which actions that reply says are done, in whatever language it's in, and code compares the answer with the record. A false claim goes back once to be put right. If it's still there, the volunteer reads that it didn't work. This costs one short extra request per message.
+- **Private details wait for a yes.** If a question for a coordinator has the volunteer's name or a health, money or legal detail in it, the model must reword it. If the detail has to stay, the volunteer sees the question first and decides. The word list is English and won't catch everything, so they're also shown the exact words that were sent.
 - **Sources are checked.** The model points to passages by number. Their links are filled in by code, and a web address that wasn't in what the model read is taken out.
 - **Search is plain keyword search.** The model thinks of other words for the same thing, and an empty result really means nothing was found. No second service, and no score to tune.
 - **Any model, one small interface.** The agent knows one method, `reply(messages, tools)`. Each provider is a short class behind it. Ollama gets its own, because its OpenAI-style address can't say how long a prompt may be, and cuts off what doesn't fit without saying so.

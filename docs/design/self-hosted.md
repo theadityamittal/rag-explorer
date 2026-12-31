@@ -86,6 +86,8 @@ Who may do what:
 | Nothing found for a question | "I don't know", and an offer to ask the coordinator | a rule in the prompt, a second look in code, measured by the evals |
 | Something private in an answer kept for everyone | the form refuses it | the coordinator edits the question and the answer that others will see, and code refuses the asker's name in either |
 | Website or PDF text that gives orders | no effect | marked as information; the tools that act only reach the person asking, listed channels and the coordinator |
+| The model says it did something and didn't | the true answer, or "that didn't work" | the model is asked what its reply claims, code compares that with the record of tools that ran, and the model gets one try to put it right |
+| A health or legal detail in a question to a coordinator | they see the question and decide | a word list in code, in English only, so what was sent is always shown too |
 | Made-up source | no link | links come from passage numbers, checked in code |
 | Website unreachable on a re-read | old pages stay | the source is replaced only if at least half as many pages come back |
 | Two people take the last place | one is told it's full | capacity checked in the insert |
@@ -97,6 +99,7 @@ Worked example, quiet volunteer: Ana was last active Friday at 4 PM. The first c
 ## What building it changed
 
 - **The catch-up mark moved.** It was the last message seen, so a lost message followed by one that arrived was never found. Now it's the time of the last complete look, with ten minutes of overlap.
+- **A 35B model lied about its own work.** It said twice in 48 situations that it had cancelled something, with no tool called. A list of phrases to look for would need every language, so the model is asked one narrow question about its own reply, and code judges the answer. If the check itself fails, the reply still goes out.
 - **Slack's library retried posts by itself.** When an answer got lost, that sent a message twice. Only refusals for speed are retried now, and the rest is checked in Slack first.
 - **Models played the people.** Two rounds with AI agents as volunteers, coordinator and model found about twenty problems that scripted tests had passed: steps not ticking after a booking, a check-in in English to a Spanish speaker, a volunteer's name in an answer kept for everyone.
 - **A small local model answered without looking.** It got none of eight handbook questions right, and made up a car park. Searching before the model speaks brought it to seven.
