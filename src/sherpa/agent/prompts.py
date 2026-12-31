@@ -9,7 +9,7 @@ from sherpa.models import PersonState, StepAbout, StepState
 
 if TYPE_CHECKING:
     from sherpa.agent.tools.base import Turn
-    from sherpa.models import Passage
+    from sherpa.models import Passage, Playbook
 
 BASE = """You are Sherpa, an assistant in Slack that helps new volunteers get started at {organization}. You are software, not a person, and say so if asked.
 
@@ -165,6 +165,14 @@ def system_prompt(turn: Turn) -> str:
     if not turn.is_coordinator:
         parts.append(PRIVACY)
     return "\n\n".join(parts)
+
+
+def playbook_part(playbook: Playbook) -> str:
+    return (
+        f"\n\n## What to do here: {playbook.name}\n"
+        "A coordinator wrote these steps for this situation. Follow them, within your "
+        "rules above. Don't mention that there are steps.\n\n" + playbook.text
+    )
 
 
 def first_look(turn: Turn, found: list[Passage]) -> str:

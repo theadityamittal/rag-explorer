@@ -7,8 +7,6 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
-
 from sherpa.agent import checks, claims
 from sherpa.agent.prompts import (
     CALL_AGAIN,
@@ -16,11 +14,14 @@ from sherpa.agent.prompts import (
     NO_TOOLS,
     already_done,
     first_look,
+    playbook_part,
     system_prompt,
 )
 from sherpa.agent.tools import ALL_TOOLS, Tool, ToolError, Turn
 from sherpa.agent.translate import translate
 from sherpa.ai.model import AIError, UnreadableCallError
+from sherpa.playbooks import for_message
+from sherpa.plugins import PluginTool
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,6 +35,7 @@ MAX_ROUNDS = 6
 MAX_TOOL_CALLS = 10
 MAX_UNREADABLE = 3  # tool calls that made no sense
 FIRST_LOOK = 4  # passages
+NEEDS_YES = "I can do that. Please check it, then press Yes."
 
 
 class StoppedError(Exception):
@@ -44,6 +46,7 @@ class StoppedError(Exception):
 class Answer:
     text: str
     used_handbook: bool = False
+    asks_for: int = 0  # a plugin's call that waits for their Yes
 
 
 class Agent:
@@ -83,6 +86,9 @@ class Agent:
         # Look the message up before the model says a word. Small models often answer
         # from thin air rather than search, and for large ones it saves a round
         found = first_look(turn, turn.find(text, limit=FIRST_LOOK))
+        if playbook := for_message(turn, text):
+            found = playbook_part(playbook) + found
+        outside = turn.plugins.offered(turn, text) if turn.plugins else []
 
         # A retry after something was changed finishes the reply and changes no more
         earlier = store.actions(turn.job_id)
@@ -96,7 +102,10 @@ class Agent:
         for round_number in range(1, MAX_ROUNDS + 1):
             is_stopped = _is_stopped(turn)
             prompt = system_prompt(turn) + found + note
-            offered = {t.name: t for t in self._tools if t.available(turn)}
+            offered = {t.name: t for t in [*self._tools, *outside] if t.available(turn)}
+            if turn.heard_from_plugin:
+                # Its words may be what makes the model want to change something
+                offered = {n: t for n, t in offered.items() if not t.changes}
             use_tools = (
                 may_act
                 and not is_stopped
@@ -175,6 +184,12 @@ class Agent:
                     result = _error("Not run, that's enough for one message")
                 else:
                     result = self._call(turn, call, offered, on_tool)
+                if waiting := turn.waiting_call:
+                    # From here on it's theirs to decide, so the model says no more
+                    return Answer(
+                        translate(self._model, NEEDS_YES, turn.person.language),
+                        asks_for=waiting,
+                    )
                 shown.append(result)
                 exchange.append(
                     {"role": "tool", "tool_call_id": call.id, "content": result}
@@ -224,13 +239,12 @@ class Agent:
         if tool is None:
             return _error(f"There's no tool called {call.name} right now")
         try:
-            arguments = tool.arguments.model_validate_json(call.arguments or "{}")
-        except ValidationError as e:
-            problems = "; ".join(
-                f"{'.'.join(str(x) for x in p['loc'])}: {p['msg']}" for p in e.errors()
-            )
-            return _error(f"Those arguments don't work: {problems}")
+            arguments = tool.read(call.arguments)
+        except ToolError as e:
+            return _error(str(e))
 
+        if isinstance(tool, PluginTool) and tool.needs_yes(turn, arguments):
+            return self._ask_for_yes(turn, tool, arguments)
         if doubt := tool.second_thoughts(turn, arguments):
             return _error(doubt)
 
@@ -243,6 +257,26 @@ class Agent:
         on_tool(call.id, tool.label, True)
         return result
 
+    def _ask_for_yes(
+        self, turn: Turn, tool: PluginTool, arguments: dict[str, Any]
+    ) -> str:
+        """Note what the plugin would be asked to do. Nothing has gone to it."""
+        done = [a.tool for a in turn.store.actions(turn.job_id) if a.changes]
+        if done:
+            return _error(
+                f"Not run. You already did something for this message ({done[0]}). Tell "
+                "them about that, and offer this as the next thing."
+            )
+        turn.waiting_call = turn.store.add_plugin_call(
+            user_id=turn.person.user_id,
+            server=tool.definition.server.name,
+            tool=tool.definition.tool,
+            pin=tool.definition.pin,
+            arguments=arguments,
+            state="waiting",
+        )
+        return ""
+
     def _run(self, turn: Turn, tool: Tool, arguments: Any) -> str:
         """Run a tool and keep a record that a retry can trust.
 
@@ -251,7 +285,7 @@ class Agent:
         first, and finished on a retry if the process died in the middle.
         """
         store = turn.store
-        saved = arguments.model_dump(mode="json")
+        saved = tool.dump(arguments)
 
         def start() -> int:
             return store.start_action(

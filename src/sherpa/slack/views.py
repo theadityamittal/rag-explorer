@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -13,14 +14,18 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
     from sherpa.models import (
+        Approval,
         Channel,
         OrganizationSetup,
         Person,
+        Playbook,
+        PluginCall,
         Question,
         Slot,
         Step,
     )
     from sherpa.places import Use
+    from sherpa.plugins import Definition, Plugins
 
 Block = dict[str, Any]
 
@@ -142,6 +147,30 @@ def rate_answer(key: str) -> list[Block]:
     ]
 
 
+def confirm_call(call: PluginCall, *, label: str, goes_to: str) -> list[Block]:
+    """Everything a plugin would get, for the person to read before it does."""
+    lines = [
+        f"{name.replace('_', ' ')}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
+        for name, value in call.arguments.items()
+    ]
+    return [
+        text(f"*{escape(label)}*"),
+        {
+            "type": "section",
+            # Plain, so that nothing in it can pass for a link or a mention
+            "text": {
+                "type": "plain_text",
+                "text": ("\n".join(lines) or "Nothing else.")[:3000],
+            },
+        },
+        _actions(
+            _button("Yes", "run_call", value=str(call.id), style="primary"),
+            _button("No", "drop_call", value=str(call.id)),
+        ),
+        _small(f"Goes to the plugin {escape(call.server)}: {escape(goes_to)}"),
+    ]
+
+
 def question_for_coordinator(question: Question) -> list[Block]:
     return [
         text(f"<@{question.user_id}> asked something I couldn't answer:"),
@@ -249,6 +278,8 @@ def home(
     uses: Sequence[Use] = (),
     waiting: Collection[str] = (),
     search: str = "",
+    playbooks: Sequence[Playbook] = (),
+    plugins: Plugins | None = None,
     notice: str = "",
 ) -> dict[str, Any]:
     """Each person's Home tab: their plan, and the controls if they're a coordinator."""
@@ -257,6 +288,8 @@ def home(
         blocks += [text(notice), {"type": "divider"}]
     if is_coordinator:
         blocks += _home_for_coordinator(setup, sources, uses, waiting, search)
+        if setup.done:
+            blocks += _playbooks_and_plugins(playbooks, plugins)
     elif not setup.done:
         blocks.append(
             text("I'm not set up yet. A workspace admin can do that from this tab.")
@@ -397,6 +430,51 @@ def _home_for_coordinator(
             }
         )
     return [*blocks, {"type": "divider"}]
+
+
+def _playbooks_and_plugins(
+    playbooks: Sequence[Playbook], plugins: Plugins | None
+) -> list[Block]:
+    blocks: list[Block] = []
+    if playbooks:
+        blocks.append(text("*Playbooks*, how I handle a situation your way"))
+    for p in playbooks:
+        block = text(f"📋 {escape(p.name)}\n_{escape(p.use_when)}_")
+        if p.origin == "slack":
+            block["accessory"] = _button(
+                "Remove",
+                "remove_playbook",
+                value=str(p.id),
+                confirm=("Remove this?", "I won't follow it any more.", "Remove"),
+            )
+        blocks.append(block)
+    if plugins:
+        blocks.append(text("*Plugins*, tools from outside"))
+        blocks += [
+            _small(f"⚠️ {escape(problem)}") for problem in plugins.problems.values()
+        ]
+        for tool, approval in plugins.all()[:25]:
+            state = "off"
+            if approval and approval.is_on:
+                state = "on for " + (
+                    "everyone" if approval.for_everyone else "coordinators"
+                )
+                state += "" if approval.only_looks else ", asks first"
+            elif approval and approval.pin != tool.pin:
+                state = "off, because it has changed"
+            blocks.append(
+                {
+                    **text(
+                        f"🔌 {escape(tool.label)} ({escape(tool.server.name)}): {state}"
+                    ),
+                    "accessory": _button(
+                        "Look at it",
+                        "open_tool",
+                        value=json.dumps([tool.server.name, tool.tool]),
+                    ),
+                }
+            )
+    return [*blocks, {"type": "divider"}] if blocks else []
 
 
 # --- Forms ---------------------------------------------------------------------
@@ -581,6 +659,81 @@ def read_setup_form(values: dict[str, Any]) -> dict[str, Any]:
         "minutes": int(field("minutes").get("value") or 60),
         "capacity": int(field("capacity").get("value") or 20),
         "options": [o["value"] for o in field("options").get("selected_options") or []],
+    }
+
+
+_STATES = {
+    "off": "Off",
+    "coordinators": "On, for coordinators only",
+    "everyone": "On, for everyone",
+}
+_ONLY_LOOKS = "It only looks things up, so it needn't ask first"
+
+
+def tool_form(tool: Definition, approval: Approval | None) -> dict[str, Any]:
+    """What a coordinator has to know about an outside tool before it's switched on."""
+
+    def option(name: str) -> Block:
+        return {"text": {"type": "plain_text", "text": _STATES[name]}, "value": name}
+
+    def plain_box(words: str) -> Block:
+        return {"type": "section", "text": {"type": "plain_text", "text": words[:2900]}}
+
+    state = "off"
+    if approval and approval.is_on:
+        state = "everyone" if approval.for_everyone else "coordinators"
+    asks_for = [
+        f"{name}: {about.get('description') or about.get('type') or 'anything'}"
+        for name, about in tool.schema.get("properties", {}).items()
+        if isinstance(about, dict)
+    ]
+    looks: Block = {
+        "text": {"type": "plain_text", "text": _ONLY_LOOKS},
+        "value": "only_looks",
+    }
+    return {
+        "type": "modal",
+        "callback_id": "tool",
+        "private_metadata": json.dumps([tool.server.name, tool.tool, tool.pin]),
+        "title": {"type": "plain_text", "text": "A tool from outside"},
+        "submit": {"type": "plain_text", "text": "Save"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            text(
+                f"*{escape(tool.label)}* from the plugin *{escape(tool.server.name)}*"
+            ),
+            _small("What it says about itself. I can't check that it's true."),
+            plain_box(tool.description or "It says nothing."),
+            _small("What it gets"),
+            plain_box("\n".join(asks_for) or "Nothing."),
+            _small(f"Where that goes: {escape(tool.server.goes_to)}"),
+            {"type": "divider"},
+            _input(
+                "state",
+                "Use it?",
+                {
+                    "type": "radio_buttons",
+                    "options": [option(n) for n in _STATES],
+                    "initial_option": option(state),
+                },
+                optional=False,
+            ),
+            _input(
+                "looks",
+                "Asking first",
+                {
+                    "type": "checkboxes",
+                    "options": [looks],
+                }
+                | (
+                    {"initial_options": [looks]}
+                    if approval and approval.only_looks
+                    else {}
+                ),
+                hint="Without this, whoever I'm helping sees each call and presses Yes. "
+                "Tick it only if you know that this tool changes nothing.",
+            ),
+        ],
     }
 
 

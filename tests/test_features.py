@@ -170,7 +170,7 @@ def test_a_coordinator_adds_and_removes_a_handbook(
     shelf.settle()
     said = texts(shelf.slack.seen_by(COORDINATOR))
     assert "I've read Handbook.pdf (2 pages)" in said
-    assert "I can only read PDFs" in said
+    assert "I left out" in said
     answer = shelf.ask("UANA", "Where are the badges?")
     assert "green door" in answer.text
     assert "From: Handbook, page 2" in answer.text

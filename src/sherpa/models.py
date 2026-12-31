@@ -48,6 +48,8 @@ class Person:
     check_ins_off: bool = False
     joined_at: datetime | None = None
     finished_at: datetime | None = None
+    playbook: str = ""  # the one being followed, for so many more messages
+    playbook_left: int = 0
     forget_before: datetime | None = None  # nothing older is read back from Slack
 
 
@@ -151,6 +153,43 @@ class Passage:
     page: int | None = None
     kind: str = "website"
     is_sure: bool = True  # False when it may only be related
+
+
+@dataclass(frozen=True)
+class Playbook:
+    """How a coordinator wants something handled, in their own words."""
+
+    id: int
+    name: str
+    use_when: str
+    text: str
+    origin: str = "slack"  # or folder
+
+
+@dataclass(frozen=True)
+class Approval:
+    """What a coordinator decided about a tool."""
+
+    server: str
+    tool: str
+    pin: str
+    for_everyone: bool = False
+    only_looks: bool = False
+    is_on: bool = True
+
+
+@dataclass(frozen=True)
+class PluginCall:
+    """Something an outside tool was, or would be, asked to do."""
+
+    id: int
+    user_id: str
+    server: str
+    tool: str
+    pin: str
+    arguments: dict[str, Any]
+    state: str  # waiting, started, done, failed, unknown, dropped
+    created_at: datetime
 
 
 @dataclass(frozen=True)

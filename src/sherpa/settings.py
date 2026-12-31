@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     backup_ai_base_url: str = ""
 
     data_dir: Path = Path("data")
+    plugins_dir: Path = Path("plugins")  # plugins.toml, and a folder with playbooks
     workers: int = 4
     max_pages: int = 60
     messages_per_person_per_day: int = 50

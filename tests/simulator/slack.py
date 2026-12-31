@@ -245,12 +245,18 @@ class SlackSimulator:
         action_id: str,
         *,
         message: Message | None = None,
+        value: str | None = None,
         repeat: bool = False,
     ) -> None:
         """Press a button that's really there, in a message or on the Home tab."""
         blocks = message.blocks if message else self.homes[user_id]["blocks"]
         element = next(
-            (e for e in _elements(blocks) if e.get("action_id") == action_id), None
+            (
+                e
+                for e in _elements(blocks)
+                if e.get("action_id") == action_id and value in (None, e.get("value"))
+            ),
+            None,
         )
         assert element, f"there's no {action_id} button here"
         value = element.get("value", "")
@@ -773,6 +779,7 @@ class _Answer(threading.Event):
 # --- Blocks --------------------------------------------------------------------
 
 _VALUE_KEYS = {
+    "radio_buttons": "selected_option",
     "plain_text_input": "value",
     "url_text_input": "value",
     "number_input": "value",
@@ -784,6 +791,7 @@ _VALUE_KEYS = {
 _INITIAL_KEYS = {
     "initial_value": "value",
     "initial_user": "selected_user",
+    "initial_option": "selected_option",
     "initial_channels": "selected_channels",
     "initial_date_time": "selected_date_time",
     "initial_options": "selected_options",

@@ -33,7 +33,9 @@ dependencies = [
 # Install it from requirements/litellm.txt, which also checks every file's hash
 litellm = ["litellm==1.108.34"]
 postgres = ["psycopg[binary]>=3.2"]
+mcp = ["mcp>=2.4,<3"]
 dev = [
+    "sherpa[mcp,postgres]",
     "mypy==1.19.1",
     "pre-commit>=3.6.0",
     "pytest>=8.0.0",

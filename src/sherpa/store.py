@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from sherpa.migrate import bring_up_to_date
 from sherpa.models import (
     Action,
+    Approval,
     Channel,
     Introduction,
     Job,
@@ -29,6 +30,8 @@ from sherpa.models import (
     Person,
     PersonProgress,
     PersonState,
+    Playbook,
+    PluginCall,
     Question,
     Reminder,
     Slot,
@@ -452,6 +455,7 @@ class Store:
                 "thread_messages",
                 "feedback",
                 "introductions",
+                "plugin_calls",
             ):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM reminders WHERE user_id = ?", (user_id,))
@@ -499,6 +503,8 @@ class Store:
             )
 
     def _drop_pending(self, db: sqlite3.Connection, user_id: str) -> None:
+        self.drop_waiting_calls(user_id)
+        self.update_person(user_id, playbook="", playbook_left=0)
         db.execute("DELETE FROM bookings WHERE user_id = ?", (user_id,))
         db.execute(
             "DELETE FROM reminders WHERE user_id = ? AND state = 'set'", (user_id,)
@@ -590,6 +596,11 @@ class Store:
         with self.transaction() as db:
             for table in ("messages", "thread_messages"):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            db.execute(
+                "UPDATE plugin_calls SET arguments = '{}' "
+                "WHERE user_id = ? AND state NOT IN ('waiting', 'started')",
+                (user_id,),
+            )
             db.execute(
                 "UPDATE inbox SET payload = '{}', reply = NULL, error = NULL "
                 "WHERE user_id = ? AND id != ? "
@@ -750,6 +761,157 @@ class Store:
             if len(rows) <= few:
                 found.update(r["rowid"] for r in rows)
         return found
+
+    # --- Playbooks and plugins -------------------------------------------------
+
+    def playbooks(self) -> list[Playbook]:
+        return [
+            Playbook(**r) for r in self._all("SELECT * FROM playbooks ORDER BY name")
+        ]
+
+    def save_playbook(
+        self, *, name: str, use_when: str, text: str, origin: str
+    ) -> None:
+        """Add one, or replace the one with that name."""
+        self._run(
+            "INSERT INTO playbooks (name, use_when, text, origin) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET use_when = excluded.use_when, "
+            "text = excluded.text, origin = excluded.origin",
+            name,
+            use_when,
+            text,
+            origin,
+        )
+
+    def remove_playbook(self, playbook_id: int) -> None:
+        self._run("DELETE FROM playbooks WHERE id = ?", playbook_id)
+
+    def plugin_approvals(self) -> list[Approval]:
+        rows = self._all(
+            "SELECT server, tool, pin, for_everyone, only_looks, is_on "
+            "FROM plugin_tools ORDER BY set_at, server, tool"
+        )
+        return [
+            Approval(
+                r["server"],
+                r["tool"],
+                r["pin"],
+                for_everyone=bool(r["for_everyone"]),
+                only_looks=bool(r["only_looks"]),
+                is_on=bool(r["is_on"]),
+            )
+            for r in rows
+        ]
+
+    def save_approval(self, approval: Approval, *, by: str) -> None:
+        self._run(
+            "INSERT OR REPLACE INTO plugin_tools VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            approval.server,
+            approval.tool,
+            approval.pin,
+            approval.for_everyone,
+            approval.only_looks,
+            approval.is_on,
+            by,
+            self._stamp(),
+        )
+
+    def switch_off(self, server: str, tool: str) -> None:
+        self._run(
+            "UPDATE plugin_tools SET is_on = 0 WHERE server = ? AND tool = ?",
+            server,
+            tool,
+        )
+
+    def add_plugin_call(
+        self,
+        *,
+        user_id: str,
+        server: str,
+        tool: str,
+        pin: str,
+        arguments: dict[str, Any],
+        state: str,
+    ) -> int:
+        """Note a call before it's made, or while it waits for a Yes. One waits."""
+        with self.transaction() as db:
+            if state == "waiting":
+                self.drop_waiting_calls(user_id)
+            cursor = db.execute(
+                "INSERT INTO plugin_calls "
+                "(user_id, server, tool, pin, arguments, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    user_id,
+                    server,
+                    tool,
+                    pin,
+                    json.dumps(arguments, ensure_ascii=False),
+                    state,
+                    self._stamp(),
+                ),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def plugin_call(self, call_id: int) -> PluginCall | None:
+        row = self._one("SELECT * FROM plugin_calls WHERE id = ?", call_id)
+        return _plugin_call(row) if row else None
+
+    def waiting_call(self, user_id: str) -> PluginCall | None:
+        row = self._one(
+            "SELECT * FROM plugin_calls WHERE user_id = ? AND state = 'waiting'",
+            user_id,
+        )
+        return _plugin_call(row) if row else None
+
+    def unfinished_call(self, user_id: str) -> PluginCall | None:
+        """One that was cut short. Each person's messages are dealt with one by one, so
+        nothing else can be in the middle of it."""
+        row = self._one(
+            "SELECT * FROM plugin_calls WHERE user_id = ? AND state = 'started' "
+            "ORDER BY id DESC LIMIT 1",
+            user_id,
+        )
+        return _plugin_call(row) if row else None
+
+    def start_plugin_call(self, call_id: int) -> bool:
+        """From waiting to started. Only one can ever do that."""
+        return (
+            self._run(
+                "UPDATE plugin_calls SET state = 'started' "
+                "WHERE id = ? AND state = 'waiting'",
+                call_id,
+            ).rowcount
+            == 1
+        )
+
+    def finish_plugin_call(self, call_id: int, state: str) -> None:
+        self._run("UPDATE plugin_calls SET state = ? WHERE id = ?", state, call_id)
+
+    def drop_waiting_calls(self, user_id: str) -> bool:
+        dropped = self._run(
+            "UPDATE plugin_calls SET state = 'dropped' "
+            "WHERE user_id = ? AND state = 'waiting'",
+            user_id,
+        )
+        return dropped.rowcount > 0
+
+    def plugin_calls_today(self, user_id: str) -> int:
+        row = self._one(
+            "SELECT count(*) AS n FROM plugin_calls WHERE user_id = ? "
+            "AND state NOT IN ('waiting', 'dropped') AND created_at > ?",
+            user_id,
+            _text(self._now() - timedelta(days=1)),
+        )
+        return int(row["n"]) if row else 0
+
+    def unknown_calls_since(self, since: datetime) -> list[PluginCall]:
+        """Those that may or may not have happened."""
+        rows = self._all(
+            "SELECT * FROM plugin_calls WHERE state = 'unknown' AND created_at > ?",
+            _text(since),
+        )
+        return [_plugin_call(r) for r in rows]
 
     # --- Vectors, for search by meaning ----------------------------------------
 
@@ -1123,6 +1285,7 @@ class Store:
                 (_text(now - timedelta(days=90)),),
             )
             month_ago = _text(now - timedelta(days=30))
+            db.execute("DELETE FROM plugin_calls WHERE created_at < ?", (month_ago,))
             db.execute(
                 "DELETE FROM inbox WHERE status NOT IN ('waiting', 'running', 'held') "
                 "AND created_at < ?",
@@ -1147,7 +1310,7 @@ class Store:
 
 _PERSON_COLUMNS = frozenset(
     "name time_zone state channel_id role language facts last_heard_at check_ins "
-    "checked_in_at check_ins_off joined_at finished_at forget_before".split()
+    "checked_in_at check_ins_off joined_at finished_at forget_before playbook playbook_left".split()
 )
 
 _SLOTS = (
@@ -1170,6 +1333,19 @@ def _newest(rows: list[sqlite3.Row], max_chars: int) -> list[dict[str, str]]:
 def _vector_id(title: str, text: str) -> str:
     """The same for the same text, in the form of a UUID, which every database takes."""
     return str(uuid.UUID(hashlib.sha256(f"{title}\0{text}".encode()).hexdigest()[:32]))
+
+
+def _plugin_call(row: sqlite3.Row) -> PluginCall:
+    return PluginCall(
+        id=row["id"],
+        user_id=row["user_id"],
+        server=row["server"],
+        tool=row["tool"],
+        pin=row["pin"],
+        arguments=json.loads(row["arguments"]),
+        state=row["state"],
+        created_at=_moment(row["created_at"]),
+    )
 
 
 def _marks(values: list[Any]) -> str:
@@ -1248,6 +1424,8 @@ def _person(row: sqlite3.Row) -> Person:
         joined_at=_time(row["joined_at"]),
         finished_at=_time(row["finished_at"]),
         forget_before=_time(row["forget_before"]),
+        playbook=row["playbook"],
+        playbook_left=row["playbook_left"],
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -16,6 +17,8 @@ from sherpa.catch_up import catch_up
 from sherpa.jobs import Jobs, Services
 from sherpa.looking_after import pulse
 from sherpa.places import AI, BACKUP, HERE, SEARCH, VECTORS, Places, Use, use
+from sherpa.playbooks import read_folder
+from sherpa.plugins import Plugins, read_servers
 from sherpa.scheduler import Scheduler
 from sherpa.search import Search
 from sherpa.slack.app import build_app
@@ -83,6 +86,12 @@ class Application:
         self.places = Places(self.store, uses(settings))
         self.places.start()
         model = ai_model(settings, self.places)
+        searches = search(settings, self.store, self.places)
+        self.plugins = Plugins(
+            self.store,
+            read_servers(settings.plugins_dir / "plugins.toml", env_file=Path(".env")),
+            searches,
+        )
         self.services = Services(
             settings=settings,
             store=self.store,
@@ -90,7 +99,8 @@ class Application:
             agent=Agent(model),
             model=model,
             places=self.places,
-            search=search(settings, self.store, self.places),
+            search=searches,
+            plugins=self.plugins,
             now=now,
         )
         self.jobs = Jobs(self.services)
@@ -115,6 +125,7 @@ class Application:
         self._after_reconnecting()
         self.worker.start()
         self.scheduler.start()
+        self.plugins.start(self.jobs.look_at_plugins)
 
     def _each_look(self) -> None:
         self.jobs.look_at_places()
@@ -122,6 +133,7 @@ class Application:
         is_connected = bool(self._socket.client.is_connected())
         pulse(self.store, is_connected=is_connected, now=self._now())
         self.services.slack.clear_old_notes()
+        read_folder(self.store, self.services.settings.plugins_dir / "playbooks")
         self._after_reconnecting()
 
     def _after_reconnecting(self) -> None:
@@ -140,4 +152,5 @@ class Application:
         self._socket.close()
         self.scheduler.stop()
         self.worker.stop()
+        self.plugins.stop()
         self.store.close()

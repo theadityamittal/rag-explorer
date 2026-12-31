@@ -14,13 +14,14 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
     from sherpa.models import OrganizationSetup, Passage, Person
+    from sherpa.plugins import Plugins
     from sherpa.search import Search
     from sherpa.slack.client import Slack
     from sherpa.store import Store
@@ -59,6 +60,9 @@ class Turn:
     is_private: bool = True  # a direct message, not a channel
     is_coordinator: bool = False
     passages: dict[int, Passage] = field(default_factory=dict)
+    plugins: Plugins | None = None
+    heard_from_plugin: bool = False  # another program's words are in the conversation
+    waiting_call: int = 0  # a plugin's call that needs their Yes
     warned: set[str] = field(default_factory=set)  # tools that sent the model back
 
     def find(self, query: str, limit: int = 6) -> list[Passage]:
@@ -78,15 +82,15 @@ class Turn:
 class Tool(ABC):
     """One thing the agent can do."""
 
-    name: ClassVar[str]
-    description: ClassVar[str]
-    label: ClassVar[str]  # shown in Slack while it runs
+    name: str
+    description: str
+    label: str  # shown in Slack while it runs
     arguments: ClassVar[type[Arguments]] = NoArguments
 
-    changes: ClassVar[bool] = False
+    changes: bool = False
     """It does something, so a retry must not do it again."""
 
-    outside: ClassVar[bool] = False
+    outside: bool = False
     """It also reaches something outside the database, like Slack. So it runs outside a
     transaction, and must be safe to repeat for the same turn, because a crash can
     leave it half done."""
@@ -99,7 +103,7 @@ class Tool(ABC):
         """The tool in the chat completions format."""
         full = self.arguments.model_json_schema()
         full.pop("description", None)
-        parameters = _plain(full, full.get("$defs", {}))
+        parameters = basic_schema(full)
         return {
             "type": "function",
             "function": {
@@ -108,6 +112,21 @@ class Tool(ABC):
                 "parameters": parameters,
             },
         }
+
+    def read(self, raw: str) -> Any:
+        """What the model sent, checked. Raise ToolError if it can't be used."""
+        try:
+            return self.arguments.model_validate_json(raw or "{}")
+        except ValidationError as e:
+            problems = "; ".join(
+                f"{'.'.join(str(x) for x in p['loc'])}: {p['msg']}" for p in e.errors()
+            )
+            raise ToolError(f"Those arguments don't work: {problems}") from e
+
+    def dump(self, arguments: Any) -> dict[str, Any]:
+        """The arguments in a form that can be saved."""
+        saved: dict[str, Any] = arguments.model_dump(mode="json")
+        return saved
 
     def second_thoughts(self, turn: Turn, arguments: Any) -> str:  # noqa: ARG002
         """Why this shouldn't run as it is, in words for the model. Empty if it may."""
@@ -119,6 +138,10 @@ class Tool(ABC):
 
 
 _NOT_EVERYWHERE = ("$defs", "title", "additionalProperties", "default", "format")
+
+
+def basic_schema(full: dict[str, Any]) -> Any:
+    return _plain(full, full.get("$defs", {}))
 
 
 def _plain(schema: Any, shared: dict[str, Any]) -> Any:

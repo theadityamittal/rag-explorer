@@ -7,6 +7,7 @@ the event is saved, never before.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -14,7 +15,9 @@ from slack_bolt import App
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from sherpa.jobs import CARRY_ON
+from sherpa.models import Approval
 from sherpa.personal import has_name
+from sherpa.plugins import PluginError
 from sherpa.report import as_rows
 from sherpa.slack import views
 from sherpa.slack.events import mention_job, message_job
@@ -138,6 +141,55 @@ def build_app(
         if _is_allowed(jobs, body):
             store.remove_source(int(body["actions"][0]["value"]))
             jobs.show_home(body["user"]["id"])
+
+    @app.action("remove_playbook")
+    def on_remove_playbook(ack: Ack, body: Body) -> None:
+        ack()
+        if _is_allowed(jobs, body):
+            store.remove_playbook(int(body["actions"][0]["value"]))
+            jobs.show_home(body["user"]["id"])
+
+    @app.action("open_tool")
+    def on_open_tool(ack: Ack, body: Body, client: WebClient) -> None:
+        ack()
+        if not _is_allowed(jobs, body):
+            return
+        server, tool = json.loads(body["actions"][0]["value"])
+        for definition, approval in services.plugins.all():
+            if (definition.server.name, definition.tool) == (server, tool):
+                _open(client, body, views.tool_form(definition, approval))
+
+    @app.action("run_call")
+    def on_run_call(ack: Ack, body: Body) -> None:
+        """Queued behind what they wrote before, and known by its card, so a second
+        press does nothing."""
+        ack()
+        call = int(body["actions"][0]["value"])
+        user_id = body["user"]["id"]
+        add(
+            key=f"run_call:{call}:{user_id}",
+            user_id=user_id,
+            kind="run_call",
+            payload={
+                "call": call,
+                "channel": body["channel"]["id"],
+                "thread_ts": body["message"].get("thread_ts", ""),
+            },
+        )
+
+    @app.action("drop_call")
+    def on_drop_call(ack: Ack, body: Body) -> None:
+        ack()
+        user_id = body["user"]["id"]
+        call = store.waiting_call(user_id)
+        if call and str(call.id) == body["actions"][0]["value"]:
+            store.drop_waiting_calls(user_id)
+            confirm(
+                key=f"call_dropped:{call.id}",
+                channel=body["channel"]["id"],
+                thread_ts=body["message"].get("thread_ts", ""),
+                text="All right, I won't.",
+            )
 
     @app.action("allow_place")
     def on_allow_place(ack: Ack, body: Body) -> None:
@@ -278,6 +330,33 @@ def build_app(
             payload={**form, "slots": slots, "slots_shown": shown},
         )
         ack()
+
+    @app.view("tool")
+    def on_tool(ack: Ack, body: Body) -> None:
+        if not _is_allowed(jobs, body):
+            ack()
+            return
+        server, tool, pin = json.loads(body["view"]["private_metadata"])
+        values = body["view"]["state"]["values"]
+        state = values["state"]["value"]["selected_option"]["value"]
+        approval = Approval(
+            server,
+            tool,
+            pin,
+            for_everyone=state == "everyone",
+            only_looks=bool(values["looks"]["value"].get("selected_options")),
+        )
+        user_id = body["user"]["id"]
+        if state == "off":
+            store.switch_off(server, tool)
+        else:
+            try:
+                services.plugins.approve(approval, by=user_id)
+            except PluginError as e:
+                ack(response_action="errors", errors={"state": str(e)})
+                return
+        ack()
+        jobs.show_home(user_id)
 
     @app.view("answer")
     def on_answer(ack: Ack, body: Body) -> None:

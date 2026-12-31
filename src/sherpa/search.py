@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 MEANING, WORDS = 0.9, 0.1  # how much each counts. See docs/design
 CANDIDATES = 50
+KEPT = 200  # vectors of short texts that come again and again
 TEXTS = 100  # messages of a conversation that are compared by meaning
 FILL_AT_ONCE = 200  # passages in one job
 WAIT = 2.0  # seconds for a question's vector, before words alone answer
@@ -69,6 +70,7 @@ class Search:
         self._resting_until = 0.0
         self._last_used = -UNLOADED_AFTER
         self._fill_rest, self._no_fill_before = REST, 0.0
+        self._kept: dict[str, list[float]] = {}
         if model and connect:
             self._vectors = connect(f"sherpa_{store.own_name()}_{_short(model.name)}")
             self._key = _short(f"{where} {model.name}")
@@ -156,6 +158,36 @@ class Search:
         ]
         near = heapq.nlargest(limit, scored)
         return [i for score, i in near if score >= limits[0]]
+
+    def closest(
+        self, query: str, texts: list[str], *, is_sure: bool = False
+    ) -> list[tuple[int, float]] | None:
+        """These few texts, nearest to the query first. They're remembered, since the
+        same ones come again with every message.
+
+        ``is_sure`` leaves out those that may only be related. None means that search
+        by meaning is off.
+        """
+        limits = self._limits()
+        if limits is None:
+            return None
+        assert self._model
+        try:
+            if new := [t for t in texts if t not in self._kept]:
+                made = self._model.embed_passages([Text("", t) for t in new])
+                if len(self._kept) > KEPT:
+                    self._kept.clear()
+                self._kept.update(zip(new, map(_unit, made), strict=True))
+            question = _unit(self._model.embed_question(query, timeout=WAIT_TO_LOAD))
+            scored = [
+                (i, sumprod(question, self._kept[t])) for i, t in enumerate(texts)
+            ]
+        except Exception as e:
+            logger.warning("Couldn't compare by meaning: %s", e)
+            return None
+        if is_sure:
+            scored = [s for s in scored if s[1] >= limits[1]]
+        return sorted(scored, key=lambda s: s[1], reverse=True)
 
     # --- Filling ---------------------------------------------------------------
 

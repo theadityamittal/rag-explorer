@@ -10,10 +10,12 @@ services:
         required: false
     environment: &environment
       DATA_DIR: /data
+      PLUGINS_DIR: /plugins
       # Ollama on this computer, seen from inside the container
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
     volumes:
       - data:/data
+      - ./plugins:/plugins
     restart: unless-stopped
     stop_grace_period: 45s # finish the message being answered
     extra_hosts:

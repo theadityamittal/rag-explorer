@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from slack_sdk.errors import SlackApiError
@@ -20,13 +20,15 @@ from sherpa import planning
 from sherpa.agent.tools import Turn
 from sherpa.agent.tools.people import send_calendar_file
 from sherpa.agent.tools.plan import save_plan
-from sherpa.agent.translate import translate
+from sherpa.agent.translate import retell, translate
 from sherpa.clock import spoken
 from sherpa.knowledge.passages import Block, split
 from sherpa.knowledge.pdf import MAX_BYTES, UnreadableError, read_pdf
 from sherpa.knowledge.website import WebPage, WebsiteError, read_website
 from sherpa.models import Job, OrganizationSetup, Person, PersonState, StepAbout
 from sherpa.places import BACKUP, SEARCH, VECTORS, HeldError
+from sherpa.playbooks import PlaybookError, save
+from sherpa.plugins import PluginError
 from sherpa.report import MAX_CHECK_INS, is_quiet, weekly_summary
 from sherpa.slack import views
 from sherpa.store import SYSTEM
@@ -36,7 +38,9 @@ if TYPE_CHECKING:
 
     from sherpa.agent.loop import Agent
     from sherpa.ai.model import Model
+    from sherpa.models import PluginCall
     from sherpa.places import Places
+    from sherpa.plugins import Definition, Plugins
     from sherpa.search import Search
     from sherpa.settings import Settings
     from sherpa.slack.client import Slack
@@ -65,6 +69,34 @@ HELD = (
     "I'm paused until a coordinator here allows a change in which AI I use. I've kept "
     "your message and will answer it then."
 )
+YES = frozenset(
+    ("yes", "y", "yep", "yeah", "ok", "okay", "sure", "do it", "go ahead")
+    + (
+        "yes please",
+        "yes, please",
+        "sí",
+        "si",
+        "oui",
+        "ja",
+        "sim",
+        "da",
+        "是",
+        "はい",
+        "네",
+    )
+)
+NO = frozenset(
+    ("no", "n", "nope", "no thanks", "no, thanks", "don't", "cancel", "non", "nein")
+)
+CALL_WAITS = timedelta(minutes=15)
+CALL_IS_OFF = (
+    "That one's off, because you wrote something since or answered it already. Ask me "
+    "again if you still want it."
+)
+UNSURE = (
+    "I can't confirm that this went through: {}. Please check before you ask me again, "
+    "or it could happen twice."
+)
 CARRY_ON = "Let's carry on with my onboarding."
 
 # Plain phrases that do what a button on the Home tab does
@@ -89,6 +121,7 @@ class Services:
     model: Model
     places: Places
     search: Search
+    plugins: Plugins
     now: Callable[[], datetime]
     read_site: Callable[..., list[WebPage]] = field(default=read_website)
 
@@ -134,6 +167,8 @@ class Jobs:
                 job, message, setup, is_coordinator=is_coordinator
             ):
                 return
+            if self._is_about_a_call(job, message):
+                return
             if person.state in (PersonState.EXISTING, PersonState.WAITING) and not (
                 is_coordinator
             ):
@@ -151,6 +186,7 @@ class Jobs:
                 slack=self._slack,
                 now=self._s.now,
                 search=self._s.search,
+                plugins=self._s.plugins,
                 thread_ts=thread_ts,
                 is_coordinator=is_coordinator,
             )
@@ -191,11 +227,14 @@ class Jobs:
             on_tool = live.show_tool if turn.is_private else (lambda *_: None)
             answer = self._s.agent.answer(turn, message, on_tool=on_tool)
 
+            blocks = views.rate_answer(job.key) if answer.used_handbook else []
+            if answer.asks_for:
+                blocks = self._card(answer.asks_for)
+
             # Saved with the conversation in one go, before anyone sees it
             with self._store.transaction():
                 self._store.save_reply(
-                    job.id,
-                    json.dumps({"text": answer.text, "rate": answer.used_handbook}),
+                    job.id, json.dumps({"text": answer.text, "blocks": blocks})
                 )
                 for role, text in (("user", message), ("assistant", answer.text)):
                     if turn.is_private:
@@ -211,10 +250,146 @@ class Jobs:
             live.finish(
                 key=f"reply:{job.key}",
                 text=answer.text,
-                blocks=views.rate_answer(job.key) if answer.used_handbook else [],
+                blocks=blocks,
             )
         finally:
             live.close()
+
+    # --- Plugins ---------------------------------------------------------------
+
+    def _card(self, call_id: int) -> list[dict[str, Any]]:
+        call = self._store.plugin_call(call_id)
+        assert call
+        now = self._s.plugins.definition(call.server, call.tool)
+        return views.confirm_call(
+            call,
+            label=now.label if now else call.tool,
+            goes_to=now.server.goes_to if now else call.server,
+        )
+
+    def _is_about_a_call(self, job: Job, message: str) -> bool:
+        """A typed yes or no counts as much as a press. Anything else they write means
+        that the card may no longer be what they want, so it's off."""
+        word = message.casefold().strip(" .!")
+        call = self._store.waiting_call(job.user_id)
+        if call is None and job.tries > 1 and word in YES:
+            call = self._store.unfinished_call(job.user_id)
+        if call is None:
+            return False
+        if word in YES:
+            self._finish_call(job, call)
+            return True
+        self._store.drop_waiting_calls(job.user_id)
+        if word in NO:
+            self._reply(job, "All right, I won't.")
+            return True
+        return False
+
+    def do_run_call(self, job: Job) -> None:
+        """They pressed Yes."""
+        call = self._store.plugin_call(job.payload["call"])
+        if job.reply is not None:
+            self._send_saved(job, job.payload["channel"], job.payload["thread_ts"])
+        elif call and call.user_id == job.user_id:
+            self._finish_call(job, call)
+
+    def _finish_call(self, job: Job, call: PluginCall) -> None:
+        """Do it, at most once. From the start of the call on, nothing here is tried
+        again: if it's not clear what happened, they're told so."""
+        plugins = self._s.plugins
+        now = plugins.definition(call.server, call.tool)
+        label = now.label if now else call.tool
+        if call.state == "started":  # the program died in the middle of it
+            self._reply(job, UNSURE.format(label), call=call, state="unknown")
+            return
+        if call.state != "waiting":
+            self._reply(job, CALL_IS_OFF)
+            return
+        if why := self._why_not(call, job):
+            self._reply(job, why, call=call, state="dropped")
+            return
+        if not self._store.start_plugin_call(call.id):
+            return
+        try:
+            worked, said = plugins.call(call.server, call.tool, call.arguments)
+        except Exception as e:
+            logger.warning("%s: nobody knows if it happened: %s", call.tool, e)
+            self._reply(job, UNSURE.format(label), call=call, state="unknown")
+            return
+        person = self._store.person(call.user_id)
+        retold = retell(
+            self._s.model,
+            what=label,
+            worked=worked,
+            said=said,
+            language=person.language if person else "",
+        )
+        self._reply(
+            job,
+            f"Done: {label}." if worked else f"That didn't work: {label}.",
+            more=retold,
+            call=call,
+            state="done" if worked else "failed",
+        )
+
+    def _why_not(self, call: PluginCall, job: Job) -> str:
+        """Everything that has to be true still, a moment before it happens."""
+        if self._s.now() - call.created_at > CALL_WAITS:
+            return (
+                "That was a while ago, so I didn't do it. Ask me again if you want it."
+            )
+        may = self._s.plugins.usable(
+            call.server, call.tool, is_coordinator=self.is_coordinator(job.user_id)
+        )
+        if may is None or may.pin != call.pin:
+            return "That plugin is switched off or has changed, so I didn't do it."
+        try:
+            if self._s.plugins.is_still(call.server, call.tool, call.pin):
+                return ""
+        except PluginError:
+            return "The plugin isn't answering, so nothing was done. Try again later."
+        return "That plugin has just changed, so I didn't do it."
+
+    def _reply(
+        self,
+        job: Job,
+        text: str,
+        *,
+        more: str = "",
+        call: PluginCall | None = None,
+        state: str = "",
+    ) -> None:
+        """Answer with words of our own, saved together with what they're about."""
+        person = self._store.person(job.user_id)
+        text = translate(self._s.model, text, person.language if person else "")
+        text = f"{text} {more}".strip()
+        with self._store.transaction():
+            if call:
+                self._store.finish_plugin_call(call.id, state)
+            self._store.save_reply(job.id, json.dumps({"text": text}))
+            self._store.add_message(job.user_id, "assistant", text)
+        self._send_saved(job, job.payload["channel"], job.payload["thread_ts"])
+
+    def look_at_plugins(self, changed: list[Definition]) -> None:
+        """Tell a coordinator about tools that aren't what they switched on any more."""
+        for tool in changed:
+            self._store.add_job(
+                key=f"plugin_changed:{tool.server.name}:{tool.tool}:{tool.pin}",
+                user_id=SYSTEM,
+                kind="plugin_changed",
+                payload={"label": tool.label, "server": tool.server.name},
+            )
+
+    def do_plugin_changed(self, job: Job) -> None:
+        coordinator = self._store.setup().coordinator_id
+        if coordinator:
+            self._slack.post_once(
+                key=f"job:{job.key}",
+                channel=self._slack.open_dm(coordinator),
+                text=f"The plugin {job.payload['server']} has changed its tool "
+                f"“{job.payload['label']}”, so I've switched it off. Have a look at it on "
+                "my Home tab before you switch it on again.",
+            )
 
     def _send_saved(self, job: Job, channel: str, thread_ts: str) -> None:
         saved = json.loads(job.reply or "{}")
@@ -223,10 +398,7 @@ class Jobs:
             channel=channel,
             thread_ts=thread_ts,
             text=saved["text"],
-            blocks=[
-                *views.markdown(saved["text"]),
-                *(views.rate_answer(job.key) if saved["rate"] else []),
-            ],
+            blocks=[*views.markdown(saved["text"]), *saved.get("blocks", [])],
         )
         self._slack.clear_working(key=job.key, channel=channel)
 
@@ -304,6 +476,23 @@ class Jobs:
             text=HELD,
         )
 
+    def _take_playbook(self, job: Job, file: dict[str, Any], name: str) -> None:
+        try:
+            data = self._slack.download(
+                file.get("url_private_download") or file["url_private"],
+                max_bytes=100_000,
+            )
+            saved = save(self._store, data.decode(), file_name=name)
+        except (PlaybookError, UnicodeDecodeError) as e:
+            why = str(e) if isinstance(e, PlaybookError) else "it isn't plain text"
+            self._note(job, f"I can't use {name} as a playbook: {why}.")
+            return
+        self._note(
+            job,
+            f"Saved the playbook “{saved}”. I'll follow it when it fits. You can "
+            "remove it on my Home tab.",
+        )
+
     def after_failure(self, job: Job) -> None:
         """The last try failed. Tell the person, if they're waiting for an answer."""
         if job.kind in ("message", "mention"):
@@ -331,8 +520,14 @@ class Jobs:
             return
         for file in job.payload["files"]:
             name = str(file.get("name") or "handbook.pdf")
+            if file.get("filetype") in ("markdown", "text"):
+                self._take_playbook(job, file, name)
+                continue
             if file.get("filetype") != "pdf":
-                self._note(job, f"I can only read PDFs, so I left out {name}.")
+                self._note(
+                    job,
+                    f"I left out {name}. I can read PDFs, and playbooks in Markdown.",
+                )
                 continue
             try:
                 data = self._slack.download(
@@ -897,6 +1092,8 @@ class Jobs:
                 uses=self._s.places.uses,
                 waiting=self._s.places.waiting(),
                 search=self._search_in_words(),
+                playbooks=self._store.playbooks(),
+                plugins=self._s.plugins,
             ),
         )
 

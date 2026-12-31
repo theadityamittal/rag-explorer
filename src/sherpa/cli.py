@@ -13,16 +13,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sherpa.agent.loop import Agent
-from sherpa.ai import ai_model, first_choice
+from sherpa.ai import AIError, ai_model, first_choice
 from sherpa.ai.search_models import search_model
 from sherpa.application import Application
 from sherpa.checkup import app_link, check
 from sherpa.jobs import Jobs, Services
 from sherpa.looking_after import health, restore, status
+from sherpa.migrate import NewerDatabaseError
 from sherpa.places import Places
+from sherpa.plugins import PluginError, Plugins
 from sherpa.search import Search
 from sherpa.settings import Settings
 from sherpa.store import Store, utc_now
+from sherpa.vectors import VectorStoreError
 from sherpa.worker import Worker
 
 if TYPE_CHECKING:
@@ -142,7 +145,11 @@ def run(settings: Settings) -> int:
     stopping = threading.Event()
     for name in (signal.SIGINT, signal.SIGTERM):
         signal.signal(name, lambda *_: stopping.set())
-    application = Application(settings)
+    try:
+        application = Application(settings)
+    except (AIError, VectorStoreError, PluginError, NewerDatabaseError) as e:
+        print(f"Sherpa can't start. {e}")
+        return 1
     application.start()
     logger.info("Ready. Messages are answered in Slack.")
     if not application.store.setup().done:
@@ -240,6 +247,7 @@ def _terminal(folder: Path, model: Model) -> Any:
         model=model,
         places=Places(store, []),
         search=Search(store),
+        plugins=Plugins(store),
         now=utc_now,
     )
     worker = Worker(store, Jobs(services))

@@ -98,6 +98,11 @@ def weekly_summary(store: Store, *, now: datetime, backup: Use | None = None) ->
             f"• The first AI failed, so {backup.what} ({backup.goes_to}) answered "
             f"{helped} message{'' if helped == 1 else 's'}"
         )
+    for call in store.unknown_calls_since(week_ago):
+        lines.append(
+            f"• I couldn't confirm what the plugin {call.server} did for "
+            f"<@{call.user_id}> ({call.tool.replace('_', ' ')}). Please check"
+        )
     if failed:
         lines.append(f"• Messages I couldn't answer because of an error: {failed}")
     return "\n".join(lines)

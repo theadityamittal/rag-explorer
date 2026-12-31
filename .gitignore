@@ -69,3 +69,11 @@ Thumbs.db
 *.log
 logs/
 .worktrees/
+
+# Your own plugins and playbooks
+plugins/*
+!plugins/plugins.example.toml
+!plugins/shift_swaps.py
+!plugins/playbooks/
+plugins/playbooks/*
+!plugins/playbooks/*.example

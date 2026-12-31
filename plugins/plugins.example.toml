@@ -1,0 +1,12 @@
+# Copy this file to plugins.toml, and start Sherpa again after a change.
+# Then switch the tools on, one by one, on Sherpa's Home tab in Slack.
+
+# A program on this computer. Paths start from this folder
+[servers.shifts]
+command = "python"
+args = ["shift_swaps.py"]
+
+# A server elsewhere. $NAME is filled in from .env, so no key has to be in here
+# [servers.calendar]
+# url = "https://calendar.example.org/mcp"
+# headers = { Authorization = "Bearer $CALENDAR_KEY" }

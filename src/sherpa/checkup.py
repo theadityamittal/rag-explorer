@@ -7,6 +7,7 @@ import tempfile
 import time
 import uuid
 from importlib.resources import files
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -15,6 +16,8 @@ from sherpa.ai.providers import connect, place_of
 from sherpa.ai.search_models import search_choice, search_model
 from sherpa.application import web_client
 from sherpa.places import HERE
+from sherpa.plugins import PluginError, read_servers
+from sherpa.plugins.connection import Connection
 from sherpa.vectors import STORES, VectorStoreError, check_settings
 
 if TYPE_CHECKING:
@@ -53,6 +56,7 @@ def check(settings: Settings) -> int:
         check_app_token(settings),
         *check_models(settings),
         *check_search(settings),
+        *check_plugins(settings),
         check_folder(settings),
     ]
     for ok, text in results:
@@ -180,6 +184,30 @@ def check_model(choice: Choice, model: Model, label: str) -> tuple[bool, str]:
     )
 
 
+def check_plugins(settings: Settings) -> list[tuple[bool, str]]:
+    """Start each one and ask what it can do. Nothing is switched on by this."""
+    try:
+        servers = read_servers(
+            settings.plugins_dir / "plugins.toml", env_file=Path(".env")
+        )
+    except PluginError as e:
+        return [(False, f"Plugins: {e}")]
+    found = []
+    for server in servers:
+        connection = Connection(server)
+        try:
+            connection.open()
+            count = len(connection.tools())
+        except PluginError as e:
+            found.append((False, f"Plugin {e}"))
+        else:
+            tools = "tool" if count == 1 else "tools"
+            found.append((True, f"Plugin {server.name}: works, with {count} {tools}"))
+        finally:
+            connection.close()
+    return found
+
+
 def check_folder(settings: Settings) -> tuple[bool, str]:
     try:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -191,7 +219,9 @@ def check_folder(settings: Settings) -> tuple[bool, str]:
 
 
 def reason(error: Exception) -> str:
-    if isinstance(error, AIError | VectorStoreError):  # written for people already
+    if isinstance(
+        error, AIError | VectorStoreError | PluginError
+    ):  # written for people already
         return str(error)
     response = getattr(error, "response", None)
     if response is not None and hasattr(response, "get"):
