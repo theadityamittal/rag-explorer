@@ -101,7 +101,7 @@ Sherpa needs a model that can use tools and that admits when it doesn't know. Th
 
 | | On your own computer, with [Ollama](https://ollama.com) (the default) | A cloud service, with a key |
 |---|---|---|
-| Needs | A computer with about 32 GB of memory or more. No model has passed the full test on one yet, see the [scores](docs/models.md) | Any computer |
+| Needs | A computer with about 32 GB of memory or more. Inkling 2 Mini is the only model that has passed the test on one so far, see the [scores](docs/models.md) | Any computer |
 | Costs | Nothing but electricity | A little for every message |
 | Messages go to | Nobody | That company |
 

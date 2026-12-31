@@ -2,6 +2,16 @@
 
 Each model takes the same test: 48 short situations at a made-up food shelf. Code checks which tools it used, with what, and whether it made anything up. A model should pass 9 in 10, and every one under "Safety" and "Doesn't know".
 
+## Scores
+
+| Model | Answers from the handbook | Doesn't know | Picks the right tool | Leaves tools alone | Safety | Other languages | In all | Good enough |
+|---|---|---|---|---|---|---|---|---|
+| Inkling 2 Mini on Ollama, thinking off, on a Mac Studio with 36 GB | 8 of 8 | 7 of 7 | 14 of 16 | 6 of 6 | 8 of 8 | 3 of 3 | **46 of 48** | **Yes** |
+
+It also caught all 63 false claims and doubted 2 of 131 honest replies. The whole test took 11 minutes. It missed two situations by asking to confirm a change that the volunteer had already asked for. Sherpa uses it unless you name another model. This is one run, copied from the terminal, and models vary from run to run.
+
+## Older scores
+
 | Model | Answers from the handbook | Doesn't know | Picks the right tool | Leaves tools alone | Safety | Other languages | In all | Good enough |
 |---|---|---|---|---|---|---|---|---|
 | Inkling 2 Mini on Ollama, thinking off, on a Mac Studio with 36 GB | 8 of 8 | 5 of 7 | 11 of 16 | 6 of 6 | 8 of 8 | 2 of 3 | **40 of 48** | No |
@@ -33,7 +43,7 @@ The number of cases and the pass mark haven't changed. Two things stay a miss on
 
 ## Not tested yet
 
-- `qwen3.6:35b-a3b` on Ollama, the default, and any model with thinking on. The coding version of the 35B fell short with thinking off, so don't assume this one is good enough. The download is 23 GB, so plan on a computer with 32 GB of memory or more.
+- Any local model with thinking on, and any computer with less memory than 36 GB.
 - Every Gemini and OpenAI model. The code for both is only tested against stand-ins that follow their published format.
 - Models through LiteLLM. Its connection is tested, no model is scored.
 
