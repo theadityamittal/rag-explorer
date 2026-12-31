@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from sherpa import cli, evals, planning
+from sherpa import checkup, cli, evals, planning
 from sherpa.agent import checks
 from sherpa.agent.claims import CHECK
 from sherpa.ai.model import Reply, ToolCall
@@ -402,9 +402,9 @@ def test_check_says_what_works_and_what_does_not(
 ) -> None:
     shelf.ai.brain = _capable
     assert _command(shelf, monkeypatch, "check") == 0
-    assert capsys.readouterr().out.count("✓") == 4
+    assert capsys.readouterr().out.count("✓") == 5
 
-    monkeypatch.setattr(cli, "TOO_SLOW", 0)
+    monkeypatch.setattr(checkup, "TOO_SLOW", 0)
     assert _command(shelf, monkeypatch, "check") == 1
     assert "Try a smaller model" in capsys.readouterr().out
 
@@ -441,7 +441,7 @@ def test_the_link_holds_the_whole_app(
     assert _command(shelf, monkeypatch, "link") == 0
     link = capsys.readouterr().out.strip()
     query = parse_qs(urlparse(link).query)
-    assert json.loads(query["manifest_json"][0]) == cli.manifest()
+    assert json.loads(query["manifest_json"][0]) == checkup.manifest()
 
     assert _command(shelf, monkeypatch, "link", "--plain") == 0
     plain = capsys.readouterr().out

@@ -10,7 +10,7 @@ from sherpa.slack.client import Slack, SlackUser
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from sherpa.models import Channel
+    from sherpa.models import Channel, Said
     from sherpa.slack.client import Reply
     from sherpa.store import Store
 
@@ -41,6 +41,7 @@ class OfflineSlack(Slack):
         self.sent: list[Sent] = []
         self.files: list[Sent] = []
         self.added: list[tuple[str, str]] = []
+        self.past: list[Said] = []  # an older conversation
 
     def post(
         self,
@@ -90,6 +91,9 @@ class OfflineSlack(Slack):
     def add_to_channel(self, *, channel: str, user_id: str) -> None:
         self.added.append((channel, user_id))
         self._show(f"  ({user_id} is now in #{self._channels[channel].name})")
+
+    def conversation(self, channel: str, **_: Any) -> list[Said]:  # noqa: ARG002
+        return self.past
 
     def direct_messages(self) -> Iterator[tuple[str, str]]:
         yield from ()

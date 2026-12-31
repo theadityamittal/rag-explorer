@@ -86,9 +86,10 @@ class Tool(ABC):
     changes: ClassVar[bool] = False
     """It does something, so a retry must not do it again."""
 
-    reaches_slack: ClassVar[bool] = False
-    """It also acts outside the database. ``run`` must then be safe to repeat for the
-    same turn, because a crash can leave it half done."""
+    outside: ClassVar[bool] = False
+    """It also reaches something outside the database, like Slack. So it runs outside a
+    transaction, and must be safe to repeat for the same turn, because a crash can
+    leave it half done."""
 
     def available(self, turn: Turn) -> bool:
         """Whether the model is offered this tool on this turn."""

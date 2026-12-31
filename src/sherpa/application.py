@@ -14,6 +14,7 @@ from sherpa.ai.providers import place_of
 from sherpa.ai.search_models import search_choice, search_model
 from sherpa.catch_up import catch_up
 from sherpa.jobs import Jobs, Services
+from sherpa.looking_after import pulse
 from sherpa.places import AI, BACKUP, HERE, SEARCH, VECTORS, Places, Use, use
 from sherpa.scheduler import Scheduler
 from sherpa.search import Search
@@ -118,6 +119,8 @@ class Application:
     def _each_look(self) -> None:
         self.jobs.look_at_places()
         self.jobs.look_at_search()
+        is_connected = bool(self._socket.client.is_connected())
+        pulse(self.store, is_connected=is_connected, now=self._now())
         self.services.slack.clear_old_notes()
         self._after_reconnecting()
 

@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from sherpa import migrate
+from sherpa.looking_after import health, pulse, restore, status
 from sherpa.migrate import NewerDatabaseError, steps
 from sherpa.scheduler import Scheduler
+from sherpa.settings import Settings
 from sherpa.store import Store
 
 if TYPE_CHECKING:
@@ -81,3 +83,62 @@ def test_a_step_that_fails_changes_nothing(
         assert not db.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'half'"
         ).fetchone()
+
+
+# --- Backups and how it's doing ------------------------------------------------
+
+
+def _settings(folder: Path) -> Settings:
+    return Settings(_env_file=None, data_dir=folder)  # type: ignore[call-arg]
+
+
+def test_going_back_keeps_deleted_people_deleted(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    store = Store(settings.database_path)
+    for user, name in (("UANA", "Ana"), ("UBEN", "Ben")):
+        store.add_person(user, name=name)
+    store.set("caught_up_at", 1.0)
+    store.add_job(key="old", user_id="UBEN", kind="message", payload={"text": "hi"})
+    store.back_up(settings.backup_dir / "sherpa-2027-01-03.db")
+    store.erase_person("UANA")
+    store.update_person("UBEN", name="Benjamin")
+    store.close()
+
+    assert "sherpa-2027-01-03.db" in restore(settings, "")[1]
+    assert not restore(settings, "nothing.db")[0]
+    worked, words = restore(settings, "sherpa-2027-01-03.db")
+    assert worked, words
+    back = Store(settings.database_path)
+    ana, ben = back.person("UANA"), back.person("UBEN")
+    assert ana and ben and (ana.name, ben.name) == ("", "Ben")
+    assert back.get("caught_up_at") > 1.0, "or old messages would be answered again"
+    assert back.claim_job() is None
+    back.close()
+
+    (kept,) = settings.backup_dir.glob("replaced-*.db")
+    assert restore(settings, kept.name)[0]  # and back again
+    ben = Store(settings.database_path).person("UBEN")
+    assert ben and ben.name == "Benjamin"
+
+
+def test_status_and_health(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    assert health(settings, now=NOW) == (False, "It hasn't been started yet.")
+    store = Store(settings.database_path, now=lambda: NOW)
+    pulse(store, is_connected=True, now=NOW)
+    assert health(settings, now=NOW + timedelta(minutes=2))[0]
+    assert (
+        "It last was 3 hours ago" in health(settings, now=NOW + timedelta(hours=3))[1]
+    )
+    pulse(store, is_connected=False, now=NOW)
+    assert "not connected to Slack" in health(settings, now=NOW)[1]
+
+    store.add_job(key="a", user_id="UANA", kind="message", payload={"text": "secret"})
+    job = store.claim_job()
+    assert job
+    store.add_usage(job.id, tokens_in=1200, tokens_out=30, by="ollama/inkling")
+    store.finish_job(job.id)
+    words = status(settings, now=NOW)
+    assert "1 answered or done, 0 failed" in words
+    assert "ollama/inkling: 1 messages, 1,200 tokens in, 30 out" in words
+    assert "secret" not in words

@@ -38,6 +38,9 @@ class VectorStore(Protocol):
     def nearest(self, vector: Vector, limit: int) -> dict[str, float]:
         """The ids of the nearest ones, with their cosine similarity."""
 
+    def drop(self) -> None:
+        """Remove this whole space."""
+
     def drop_older(self) -> None:
         """Remove this Sherpa's other spaces, left by an earlier search model."""
 

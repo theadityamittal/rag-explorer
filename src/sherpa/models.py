@@ -48,6 +48,7 @@ class Person:
     check_ins_off: bool = False
     joined_at: datetime | None = None
     finished_at: datetime | None = None
+    forget_before: datetime | None = None  # nothing older is read back from Slack
 
 
 @dataclass(frozen=True)

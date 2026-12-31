@@ -50,6 +50,15 @@ def connect(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Connect]
         last.drop_older()
 
 
+def test_removing_all_of_it(connect: Connect) -> None:
+    vectors = connect("one")
+    vectors.add({A: [1, 0]})
+    vectors.drop()
+    assert vectors.ids() == set()
+    vectors.add({B: [1, 0]})
+    assert vectors.ids() == {B}
+
+
 def test_it_finds_the_nearest(connect: Connect) -> None:
     vectors = connect("one")
     assert vectors.ids() == set()

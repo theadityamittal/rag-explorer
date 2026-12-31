@@ -415,6 +415,14 @@ class Jobs:
             job, "Done, we're starting over. Which role or team are you joining?"
         )
 
+    def do_forget_conversation(self, job: Job) -> None:
+        self._store.forget_conversation(job.user_id, except_job=job.id)
+        self._slack.post_once(
+            key=f"job:{job.key}",
+            channel=self._slack.open_dm(job.user_id),
+            text="Done. I've forgotten what we said until now. Your plan is still there.",
+        )
+
     def do_erase(self, job: Job) -> None:
         self._store.erase_person(job.user_id, except_job=job.id)
         self._slack.post_once(

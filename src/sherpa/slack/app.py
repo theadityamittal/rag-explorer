@@ -180,6 +180,23 @@ def build_app(
         user_id = body["user"]["id"]
         add(key=f"erase:{user_id}:{_moment(body)}", user_id=user_id, kind="erase")
 
+    @app.action("forget_conversation")
+    def on_forget_conversation(ack: Ack, body: Body) -> None:
+        ack()
+        user_id = body["user"]["id"]
+        add(
+            key=f"forget:{user_id}:{_moment(body)}",
+            user_id=user_id,
+            kind="forget_conversation",
+        )
+
+    @app.action("forget_fact")
+    def on_forget_fact(ack: Ack, body: Body) -> None:
+        ack()
+        user_id = body["user"]["id"]
+        store.forget_fact(user_id, body["actions"][0]["value"])
+        jobs.show_home(user_id)
+
     @app.action("check_in_continue")
     def on_carry_on(ack: Ack, body: Body) -> None:
         ack()

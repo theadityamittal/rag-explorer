@@ -3,25 +3,22 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import signal
 import sys
 import tempfile
 import threading
-import time
 from datetime import datetime
-from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from sherpa.agent.loop import Agent
-from sherpa.ai import AIError, ai_model, backup_choice, first_choice
-from sherpa.ai.providers import connect
+from sherpa.ai import ai_model, first_choice
 from sherpa.ai.search_models import search_model
-from sherpa.application import Application, web_client
+from sherpa.application import Application
+from sherpa.checkup import app_link, check
 from sherpa.jobs import Jobs, Services
+from sherpa.looking_after import health, restore, status
 from sherpa.places import Places
 from sherpa.search import Search
 from sherpa.settings import Settings
@@ -30,7 +27,6 @@ from sherpa.worker import Worker
 
 if TYPE_CHECKING:
     from sherpa.ai.model import Model
-    from sherpa.ai.providers import Choice
 
 logger = logging.getLogger("sherpa")
 
@@ -44,6 +40,7 @@ def main(arguments: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("run", help="start Sherpa (the default)")
+    commands.add_parser("setup", help="choose the AI and the rest, step by step")
     commands.add_parser("check", help="test the keys and permissions")
     link = commands.add_parser("link", help="print the link that creates the Slack app")
     link.add_argument(
@@ -53,6 +50,10 @@ def main(arguments: list[str] | None = None) -> int:
     )
     commands.add_parser("demo", help="a scripted tour in the terminal, no keys needed")
     commands.add_parser("chat", help="talk to it in the terminal with your AI key")
+    commands.add_parser("status", help="how it's doing, and what it has used")
+    commands.add_parser("health", help="whether it's running, for Docker")
+    back = commands.add_parser("restore", help="go back to a backup")
+    back.add_argument("name", nargs="?", default="", help="without it, lists them")
     trace = commands.add_parser("trace", help="show what it did for recent messages")
     trace.add_argument("count", nargs="?", type=int, default=5)
     evals = commands.add_parser("eval", help="test the AI model on the example cases")
@@ -69,6 +70,10 @@ def main(arguments: list[str] | None = None) -> int:
     options = parser.parse_args(arguments)
     settings = Settings()
     match options.command:
+        case "setup":
+            from sherpa.setup_command import setup
+
+            return setup()
         case "check":
             return check(settings)
         case "link":
@@ -78,6 +83,15 @@ def main(arguments: list[str] | None = None) -> int:
             return demo()
         case "chat":
             return chat(settings)
+        case "status":
+            print(status(settings))
+            return 0
+        case "health":
+            is_well, words = health(settings)
+            print(words)
+            return 0 if is_well else 1
+        case "restore":
+            return go_back(settings, options.name)
         case "trace":
             return show_trace(settings, options.count)
         case "eval":
@@ -141,6 +155,16 @@ def run(settings: Settings) -> int:
     return 0
 
 
+def go_back(settings: Settings, name: str) -> int:
+    lock = _only_one(settings.data_dir) if name else None
+    if name and lock is None:
+        print("Stop Sherpa first. It's using the database.")
+        return 1
+    worked, words = restore(settings, name)
+    print(words)
+    return 0 if worked else 1
+
+
 def _only_one(data_dir: Path) -> Any:
     """Two copies on one database would answer everything twice."""
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -155,134 +179,6 @@ def _only_one(data_dir: Path) -> Any:
         handle.close()
         return None
     return handle
-
-
-# --- Checking ------------------------------------------------------------------
-
-
-def manifest() -> dict[str, Any]:
-    found: dict[str, Any] = json.loads(
-        files("sherpa").joinpath("manifest.json").read_text()
-    )
-    return found
-
-
-def app_link(*, plain: bool = False) -> str:
-    """Opens Slack's "create an app" page with everything filled in."""
-    app = manifest()
-    if plain:
-        del app["features"]["agent_view"]
-        app["oauth_config"]["scopes"]["bot"].remove(AGENT_SCOPE)
-        app["settings"]["event_subscriptions"]["bot_events"].remove(
-            "agent_session_stopped"
-        )
-    compact = json.dumps(app, separators=(",", ":"))
-    return f"https://api.slack.com/apps?new_app=1&manifest_json={quote(compact)}"
-
-
-def check(settings: Settings) -> int:
-    """Try each key once and say what's wrong in words."""
-    results = [
-        _check_bot_token(settings),
-        _check_app_token(settings),
-        *_check_models(settings),
-        _check_folder(settings),
-    ]
-    for ok, text in results:
-        print(f"{'✓' if ok else '✗'} {text}")
-    return 0 if all(ok for ok, _ in results) else 1
-
-
-def _check_bot_token(settings: Settings) -> tuple[bool, str]:
-    if not settings.slack_bot_token.startswith("xoxb-"):
-        return False, "SLACK_BOT_TOKEN: missing, or doesn't start with xoxb-"
-    try:
-        response = web_client(settings).auth_test()
-    except Exception as e:
-        return False, f"SLACK_BOT_TOKEN: Slack refused it ({_reason(e)})"
-    headers = {k.lower(): v for k, v in response.headers.items()}
-    granted = set(str(headers.get("x-oauth-scopes", "")).replace(" ", "").split(","))
-    wanted = set(manifest()["oauth_config"]["scopes"]["bot"])
-    if missing := sorted(wanted - granted - {AGENT_SCOPE}):
-        return False, (
-            f"SLACK_BOT_TOKEN: works, but lacks {', '.join(missing)}. Reinstall the "
-            "app to the workspace from its settings page."
-        )
-    return True, f"SLACK_BOT_TOKEN: connected to {response['team']}"
-
-
-def _check_app_token(settings: Settings) -> tuple[bool, str]:
-    if not settings.slack_app_token.startswith("xapp-"):
-        return False, "SLACK_APP_TOKEN: missing, or doesn't start with xapp-"
-    try:
-        web_client(settings).apps_connections_open(app_token=settings.slack_app_token)
-    except Exception as e:
-        return False, f"SLACK_APP_TOKEN: Slack refused it ({_reason(e)})"
-    return True, "SLACK_APP_TOKEN: Socket Mode works"
-
-
-def _check_models(settings: Settings) -> list[tuple[bool, str]]:
-    try:
-        first, backup = first_choice(settings), backup_choice(settings)
-        found = [
-            _check_model(first, connect(first, settings, think=settings.ai_think), "AI")
-        ]
-        if backup:
-            found.append(_check_model(backup, connect(backup, settings), "Backup AI"))
-    except AIError as e:
-        return [(False, f"AI: {e}")]
-    return found
-
-
-def _check_model(choice: Choice, model: Model, label: str) -> tuple[bool, str]:
-    """Ask a question the size of a real one. Not every model can use tools, and not
-    every computer can run one fast enough for somebody who's waiting."""
-    from sherpa.evals import load_cases, run_case
-
-    name = f"{label} {choice.name}"
-    where = f"messages go to {choice.goes_to}"
-    cases = [c for c in load_cases() if c["name"] in ("sets a reminder", "parking")]
-    try:
-        run_case(model, cases[0])  # the first one also loads the model
-        started = time.monotonic()
-        results = [run_case(model, case) for case in cases]
-        seconds = (time.monotonic() - started) / len(cases)
-        for result in results:
-            if result.error:
-                raise result.error
-    except Exception as e:
-        return False, f"{name}: no answer ({_reason(e)})"
-    if not all(r.passed for r in results):
-        return False, (
-            f"{name}: answers, but got an easy question wrong. Try a larger model, or "
-            "a cloud service with a key."
-        )
-    if seconds > TOO_SLOW:
-        return False, (
-            f"{name}: right, but takes {seconds:.0f} seconds a message on this "
-            "computer. Try a smaller model, AI_THINK=off, or a cloud service with a key."
-        )
-    return True, (
-        f"{name}: right, in {seconds:.0f} seconds a message, and {where}. For a full "
-        "test, run: sherpa eval"
-    )
-
-
-def _check_folder(settings: Settings) -> tuple[bool, str]:
-    try:
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryFile(dir=settings.data_dir):
-            pass
-    except OSError as e:
-        return False, f"Data folder {settings.data_dir}: can't write to it ({e})"
-    return True, f"Data folder {settings.data_dir}: ready"
-
-
-def _reason(error: Exception) -> str:
-    response = getattr(error, "response", None)
-    if response is not None and hasattr(response, "get"):
-        return str(response.get("error") or type(error).__name__)
-    return f"{type(error).__name__}: {str(error)[:200]}"
 
 
 # --- Trying it out -------------------------------------------------------------

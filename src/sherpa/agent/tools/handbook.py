@@ -78,7 +78,7 @@ class AskCoordinator(Tool):
     )
     arguments = AskArguments
     changes = True
-    reaches_slack = True
+    outside = True
 
     def available(self, turn: Turn) -> bool:
         return (

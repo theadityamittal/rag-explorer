@@ -1,11 +1,14 @@
 services:
-  sherpa:
+  sherpa: &sherpa
+    image: sherpa
     build:
       context: .
       args:
         WITH_LITELLM: ${WITH_LITELLM:-}
-    env_file: .env
-    environment:
+    env_file:
+      - path: .env
+        required: false
+    environment: &environment
       DATA_DIR: /data
       # Ollama on this computer, seen from inside the container
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
@@ -16,5 +19,31 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway
 
+  # docker compose run --rm setup
+  setup:
+    <<: *sherpa
+    profiles: [setup]
+    command: setup
+    user: root # it writes .env and then makes it yours
+    env_file: [] # it reads the file itself, to change it
+    environment:
+      <<: *environment
+      DATA_DIR: /tmp
+    working_dir: /setup
+    volumes:
+      - .:/setup
+    restart: "no"
+
+  # A vector database of your own. Setup switches it on when you choose it
+  chroma:
+    image: chromadb/chroma:1.5.9
+    profiles: [chroma]
+    volumes:
+      - chroma:/data
+    ports:
+      - 127.0.0.1:8000:8000
+    restart: unless-stopped
+
 volumes:
   data:
+  chroma:

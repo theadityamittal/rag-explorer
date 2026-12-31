@@ -805,22 +805,56 @@ def test_a_thread_in_a_channel_goes_on(shelf: World) -> None:
     assert "park" not in str(shelf.sherpa.store.recent_messages("UBEN"))
 
 
-def test_looking_back_finds_only_your_own_older_messages(shelf: World) -> None:
+def test_looking_back_reads_only_your_own_conversation_in_slack(shelf: World) -> None:
+    """Nothing older than what the model is shown is kept, except by Slack."""
     store = shelf.sherpa.store
-    for user, animal in (("UANA", "zebra"), ("UBEN", "lion")):
-        store.add_person(user)
-        store.add_message(user, "user", f"My {animal} likes the parking lot")
-        assert not store.has_older_messages(user)  # all of it is shown anyway
-        assert not store.search_messages(user, animal)
-        for i in range(30):
-            store.add_message(user, "user", f"Something else {i}")
-        assert store.has_older_messages(user)
-    assert [m.text for m in store.search_messages("UANA", "zebras park")] == [
-        "My zebra likes the parking lot"
-    ]
-    assert not store.search_messages("UANA", "lion")
-    assert not store.search_messages("UANA", 'the "*')
-    assert not store.search_messages("UANA", "Something 29")[0].text.endswith(" 29")
+    shelf.onboard("UANA", "Ana")
+    shelf.onboard("UBEN", "Ben")
+    shelf.ask("UBEN", "My lion likes the parking lot")
+    shelf.ask("UANA", "My zebra likes the parking lot")
+    assert not store.has_older_messages("UANA")  # all of it is shown anyway
+    for i in range(12):
+        shelf.clock.forward(minutes=1)
+        shelf.ask("UANA", f"thanks {i}")
+    assert store.has_older_messages("UANA")
+    assert "zebra" not in str([dict(r) for r in store._all("SELECT * FROM messages")])
+
+    def look_back(words: str) -> str:
+        shelf.ai.brain = replies(call(("look_back", {"query": words})), say("There."))
+        shelf.ask("UANA", "What did I say back then?")
+        (action,) = store.actions(store.recent_jobs(1)[0]["id"])
+        assert action.result
+        return str(action.result["messages"])
+
+    assert "My zebra likes" in look_back("zebras park")
+    assert "lion" not in look_back("lion parking")
+    assert look_back('the "*') == "[]"
+
+    # What they had forgotten isn't read again, though Slack still has it
+    shelf.slack.open_home("UANA")
+    shelf.clock.forward(minutes=1)
+    shelf.slack.press("UANA", "forget_conversation")
+    shelf.settle()
+    assert store.steps("UANA"), "the plan stays"
+    assert "zebra" not in str([dict(r) for r in store._all("SELECT * FROM inbox")])
+    for i in range(12):
+        shelf.clock.forward(minutes=1)
+        shelf.ai.brain = replies(say("Fine."))
+        shelf.ask("UANA", f"thanks {i}")
+    assert "zebra" not in look_back("zebras park")
+
+
+def test_a_person_sees_and_deletes_what_is_remembered(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    store = shelf.sherpa.store
+    store.update_person("UANA", facts=["Has a van", "Speaks <Dutch> & French"])
+    home = str(shelf.slack.open_home("UANA"))
+    assert "What I remember about you" in home and "&lt;Dutch&gt;" in home
+    shelf.slack.press("UANA", "forget_fact")
+    shelf.settle()
+    person = store.person("UANA")
+    assert person and person.facts == ("Speaks <Dutch> & French",)
+    assert "Has a van" not in str(shelf.slack.homes["UANA"])
 
 
 def test_the_model_can_look_back(shelf: World) -> None:
@@ -831,6 +865,7 @@ def test_the_model_can_look_back(shelf: World) -> None:
 
     shelf.ask("UANA", "My zebra is called Zoe")
     for i in range(12):
+        shelf.clock.forward(minutes=1)
         shelf.ask("UANA", f"thanks {i}")
     shelf.ai.brain = replies(
         call(("look_back", {"query": "zebra name"})), say("It's called Zoe.")

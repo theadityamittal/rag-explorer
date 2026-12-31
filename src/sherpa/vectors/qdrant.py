@@ -79,6 +79,9 @@ class Qdrant(OverHTTP):
             return {}
         return {str(p["id"]): float(p["score"]) for p in found["result"]["points"]}
 
+    def drop(self) -> None:
+        self._ask("DELETE", self._path, missing_is_fine=True)
+
     def drop_older(self) -> None:
         known = self._ask("GET", "/collections")["result"]["collections"]
         for name in older_spaces([c["name"] for c in known], self._space):

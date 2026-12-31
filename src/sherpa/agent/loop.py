@@ -258,7 +258,7 @@ class Agent:
                 turn.job_id, tool=tool.name, arguments=saved, changes=tool.changes
             )
 
-        if tool.reaches_slack:
+        if tool.outside:
             action_id = start()
             try:
                 result = tool.run(turn, arguments)

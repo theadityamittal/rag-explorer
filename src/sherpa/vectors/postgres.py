@@ -99,6 +99,10 @@ class Postgres:
             )
             return {i: float(score) for i, score in db.fetchall()}
 
+    def drop(self) -> None:
+        with self._db() as db:
+            db.execute(f"DROP TABLE IF EXISTS {self._space}")
+
     def drop_older(self) -> None:
         with self._db() as db:
             db.execute(

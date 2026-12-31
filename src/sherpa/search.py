@@ -10,19 +10,24 @@ makes the vectors match the passages.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import logging
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import replace
 from importlib.resources import files
+from math import sqrt, sumprod
 from statistics import median
 from typing import TYPE_CHECKING
 
 from sherpa.ai.search_models import Passage as Text
+from sherpa.store import any_of, search_words
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from sherpa.ai.search_models import SearchModel
     from sherpa.models import Passage
@@ -33,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 MEANING, WORDS = 0.9, 0.1  # how much each counts. See docs/design
 CANDIDATES = 50
+TEXTS = 100  # messages of a conversation that are compared by meaning
 FILL_AT_ONCE = 200  # passages in one job
 WAIT = 2.0  # seconds for a question's vector, before words alone answer
 WAIT_TO_LOAD = 15.0  # when the model may have to be loaded first
@@ -132,6 +138,25 @@ class Search:
             self._last_used = self._clock()
         return self._vectors.nearest(vector, CANDIDATES)
 
+    def nearest_texts(self, texts: list[str], query: str, limit: int) -> list[int]:
+        """Which of these come nearest to the query. Nothing is saved."""
+        limits = self._limits()
+        if limits is None or not texts:
+            return []
+        assert self._model
+        start = max(0, len(texts) - TEXTS)
+        try:
+            question = _unit(self._model.embed_question(query, timeout=WAIT_TO_LOAD))
+            vectors = self._model.embed_passages([Text("", t) for t in texts[start:]])
+        except Exception as e:
+            logger.warning("Couldn't look back by meaning: %s", e)
+            return []
+        scored = [
+            (sumprod(question, _unit(v)), start + i) for i, v in enumerate(vectors)
+        ]
+        near = heapq.nlargest(limit, scored)
+        return [i for score, i in near if score >= limits[0]]
+
     # --- Filling ---------------------------------------------------------------
 
     def needs_filling(self) -> bool:
@@ -215,6 +240,29 @@ def _unanswered() -> list[str]:
         files("sherpa.knowledge").joinpath("unanswered.json").read_text()
     )
     return found
+
+
+def best_by_words(texts: list[str], query: str, limit: int) -> list[int]:
+    """Which of these fit the words best, from an index that's made on the spot."""
+    words = search_words(query)
+    if not texts or not words:
+        return []
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(
+            "CREATE VIRTUAL TABLE said USING fts5 "
+            "(text, tokenize = 'porter unicode61 remove_diacritics 2')"
+        )
+        db.executemany("INSERT INTO said (rowid, text) VALUES (?, ?)", enumerate(texts))
+        found = db.execute(
+            "SELECT rowid FROM said WHERE said MATCH ? ORDER BY bm25(said) LIMIT ?",
+            (any_of(words), limit),
+        )
+        return [i for (i,) in found]
+
+
+def _unit(vector: Sequence[float]) -> list[float]:
+    length = sqrt(sumprod(vector, vector)) or 1.0
+    return [x / length for x in vector]
 
 
 def _short(text: str) -> str:

@@ -660,8 +660,16 @@ class SlackSimulator:
                     "latest_reply": replies[-1].ts,
                     "thread_ts": m.ts,
                 }
-            found.append(item)
-        return {"messages": found[::-1][: int(args.get("limit", 100))]}
+            after, before = float(args.get("oldest", 0)), args.get("latest")
+            if float(m.ts) > after and (not before or float(m.ts) < float(before)):
+                found.append(item)
+        start, limit = int(args.get("cursor") or 0), int(args.get("limit", 100))
+        rest = found[::-1][start:]
+        more = str(start + limit) if len(rest) > limit else ""
+        return {
+            "messages": rest[:limit],
+            "response_metadata": {"next_cursor": more},
+        }
 
     def api_conversations_replies(self, args: Any) -> dict[str, Any]:
         found = [

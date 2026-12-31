@@ -32,6 +32,12 @@ START_OVER_CONFIRM = (
     "cleared.",
     "Start over",
 )
+FORGET_CONFIRM = (
+    "Forget our conversation?",
+    "I won't look at anything we've said so far. Your plan stays, and so do our "
+    "messages in Slack.",
+    "Forget it",
+)
 DELETE_CONFIRM = (
     "Delete your data?",
     "Everything I hold about you goes, bookings included. Backups keep it for up to a "
@@ -282,6 +288,15 @@ def home(
             )
         )
 
+    if person and person.facts:
+        blocks.append(text("*What I remember about you*"))
+        blocks += [
+            {
+                **text(escape(_short(fact))),
+                "accessory": _button("Forget", "forget_fact", value=fact[:2000]),
+            }
+            for fact in person.facts
+        ]
     if person and (steps or person.last_heard_at):
         blocks.append(
             _actions(
@@ -289,6 +304,11 @@ def home(
                     "Start over",
                     "start_over",
                     confirm=START_OVER_CONFIRM,
+                ),
+                _button(
+                    "Forget our conversation",
+                    "forget_conversation",
+                    confirm=FORGET_CONFIRM,
                 ),
                 _button(
                     "Delete my data",

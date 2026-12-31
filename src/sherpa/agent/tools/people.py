@@ -68,7 +68,7 @@ class JoinChannel(Tool):
     description = "Add the volunteer to one of the organization's Slack channels."
     arguments = ChannelArguments
     changes = True
-    reaches_slack = True
+    outside = True
 
     def available(self, turn: Turn) -> bool:
         return turn.is_private and bool(turn.setup.channels)
@@ -100,7 +100,7 @@ class DraftIntroduction(Tool):
     )
     arguments = IntroductionArguments
     changes = True
-    reaches_slack = True
+    outside = True
 
     def available(self, turn: Turn) -> bool:
         return (
@@ -145,7 +145,7 @@ class BookOrientation(Tool):
     )
     arguments = BookArguments
     changes = True
-    reaches_slack = True
+    outside = True
 
     def available(self, turn: Turn) -> bool:
         return (

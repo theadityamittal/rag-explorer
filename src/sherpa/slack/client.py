@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
 
@@ -11,7 +12,7 @@ import httpx
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from sherpa.agent.translate import LANGUAGES
-from sherpa.models import Channel
+from sherpa.models import Channel, Said
 from sherpa.slack import views
 
 if TYPE_CHECKING:
@@ -242,6 +243,40 @@ class Slack:
             for channel in page["channels"]:
                 if channel.get("user") and channel["user"] != "USLACKBOT":
                     yield channel["id"], channel["user"]
+
+    def conversation(
+        self,
+        channel: str,
+        *,
+        after: datetime | None,
+        before: datetime | None,
+        limit: int,
+    ) -> list[Said]:
+        """What was said between two moments, in order. The newest, if it's a lot."""
+        found: list[Said] = []
+        cursor = ""
+        while len(found) < limit:
+            page = self._web.conversations_history(
+                channel=channel,
+                limit=200,
+                include_all_metadata=True,
+                oldest=f"{after.timestamp():.6f}" if after else None,
+                latest=f"{before.timestamp():.6f}" if before else None,
+                cursor=cursor or None,
+            )
+            for m in page["messages"]:
+                key = m.get("metadata", {}).get("event_payload", {}).get("key", "")
+                if not m.get("text") or key.startswith(_NOTE):
+                    continue
+                if m.get("subtype") not in (None, "file_share", "bot_message"):
+                    continue  # like "Ana joined"
+                role = "assistant" if m.get("bot_id") else "user"
+                at = datetime.fromtimestamp(float(m["ts"]), UTC)
+                found.append(Said(role, m["text"], at))
+            cursor = (page.get("response_metadata") or {}).get("next_cursor") or ""
+            if not cursor:
+                break
+        return found[:limit][::-1]
 
     def messages_since(self, channel: str, ts: str) -> list[dict[str, Any]]:
         """What was written in a conversation after a moment, threads included."""

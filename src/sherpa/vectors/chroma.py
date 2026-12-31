@@ -79,10 +79,17 @@ class Chroma(OverHTTP):
             for i, distance in zip(found["ids"][0], found["distances"][0], strict=True)
         }
 
+    def drop(self) -> None:
+        self._remove(self._space)
+        self._id = ""
+
     def drop_older(self) -> None:
         names = [c["name"] for c in self._ask("GET", _COLLECTIONS)]
         for name in older_spaces(names, self._space):
-            self._ask("DELETE", f"{_COLLECTIONS}/{name}", missing_is_fine=True)
+            self._remove(name)
+
+    def _remove(self, name: str) -> None:
+        self._ask("DELETE", f"{_COLLECTIONS}/{name}", missing_is_fine=True)
 
     def _in_space(self, what: str, body: dict[str, Any], **options: Any) -> Any:
         if not self._id:

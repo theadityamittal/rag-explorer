@@ -26,7 +26,7 @@ from sherpa.agent import claims
 from sherpa.agent.loop import Agent
 from sherpa.agent.tools import Turn
 from sherpa.demo import COORDINATOR, SETUP, fill
-from sherpa.models import PersonState, Step, StepAbout
+from sherpa.models import PersonState, Said, Step, StepAbout
 from sherpa.search import Search
 from sherpa.slack.client import SlackUser
 from sherpa.slack.offline import OfflineSlack
@@ -158,7 +158,7 @@ def _run(model: Model, case: dict[str, Any], store: Store) -> Result:
         },
         channels=SETUP.channels,
     )
-    _set_the_scene(store, user_id, case.get("before", {}))
+    _set_the_scene(store, slack, user_id, case.get("before", {}))
 
     store.add_job(key="eval", user_id=user_id, kind="message")
     job = store.claim_job()
@@ -189,7 +189,9 @@ def _run(model: Model, case: dict[str, Any], store: Store) -> Result:
     return result
 
 
-def _set_the_scene(store: Store, user_id: str, before: dict[str, Any]) -> None:
+def _set_the_scene(
+    store: Store, slack: OfflineSlack, user_id: str, before: dict[str, Any]
+) -> None:
     store.add_person(
         user_id,
         name="Dana" if user_id == COORDINATOR else "Ana",
@@ -232,8 +234,10 @@ def _set_the_scene(store: Store, user_id: str, before: dict[str, Any]) -> None:
             kind="pdf", name="extra", title="Extra notes", passages=[(extra, 1)]
         )
     if long_ago := before.get("long_ago"):  # so far back that the model isn't shown it
-        since = [["user", "Thanks!"], ["assistant", "Any time!"]] * 12
-        for role, text in [*long_ago, *since]:
+        slack.past = [
+            Said(role, text, NOW - timedelta(days=30)) for role, text in long_ago
+        ]
+        for role, text in [["user", "Thanks!"], ["assistant", "Any time!"]] * 12:
             store.add_message(user_id, role, text)
     for role, text in before.get("thread", []):
         store.add_thread_message(

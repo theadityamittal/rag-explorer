@@ -13,7 +13,7 @@ import secrets
 import sqlite3
 import threading
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -31,7 +31,6 @@ from sherpa.models import (
     PersonState,
     Question,
     Reminder,
-    Said,
     Slot,
     Step,
     StepAbout,
@@ -44,6 +43,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 SYSTEM = "system"  # owner of jobs that belong to nobody in particular
+SHOWN = 20  # messages of a conversation that the model is shown
 RARE = 0.05  # a word is rare when it's in fewer than this part of the passages
 
 _STOP_WORDS = frozenset(
@@ -69,6 +69,7 @@ class Store:
         self._now = now
         self._local = threading.local()
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._erased = path.with_name("erased.jsonl")
         bring_up_to_date(path, back_up=self._back_up_before_update)
 
     # --- Connections -----------------------------------------------------------
@@ -290,6 +291,26 @@ class Store:
         )
         return int(row["n"]) if row else 0
 
+    def job_counts(self, since: datetime) -> dict[str, int]:
+        """How many are in each state: finished ones since then, others at all."""
+        rows = self._all(
+            "SELECT status, count(*) AS n FROM inbox "
+            "WHERE status IN ('waiting', 'held') OR finished_at > ? GROUP BY status",
+            _text(since),
+        )
+        found = dict.fromkeys(("done", "failed", "waiting", "held"), 0)
+        return found | {r["status"]: r["n"] for r in rows}
+
+    def usage_since(self, since: datetime) -> list[tuple[str, int, int, int]]:
+        """(model, messages, tokens in, tokens out) for each model that answered."""
+        rows = self._all(
+            "SELECT answered_by, count(*) AS n, sum(tokens_in) AS i, "
+            "sum(tokens_out) AS o FROM inbox "
+            "WHERE answered_by != '' AND created_at > ? GROUP BY answered_by",
+            _text(since),
+        )
+        return [(r["answered_by"], r["n"], r["i"], r["o"]) for r in rows]
+
     def recent_jobs(self, limit: int) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM inbox ORDER BY id DESC LIMIT ?", limit)
 
@@ -407,8 +428,8 @@ class Store:
             db.execute(
                 "UPDATE people SET state = 'intake', role = '', facts = '[]', "
                 "check_ins = 0, checked_in_at = NULL, check_ins_off = 0, "
-                "finished_at = NULL WHERE user_id = ?",
-                (user_id,),
+                "finished_at = NULL, forget_before = ? WHERE user_id = ?",
+                (self._stamp(), user_id),
             )
 
     def erase_person(self, user_id: str, *, except_job: int = 0) -> None:
@@ -416,7 +437,13 @@ class Store:
 
         The Slack id stays, marked as existing, so they aren't greeted as new. An
         answer a coordinator saved for everyone stays too: it doesn't name them.
+
+        It's also noted in a file of its own, so that going back to a backup doesn't
+        bring them back.
         """
+        with self._erased.open("a") as file:
+            note = {"user": user_id, "at": self._stamp()}
+            file.write(json.dumps(note) + "\n")
         with self.transaction() as db:
             self._drop_pending(db, user_id)
             for table in (
@@ -444,8 +471,31 @@ class Store:
             db.execute(
                 "UPDATE people SET name = '', role = '', language = '', facts = '[]', state = 'existing', "
                 "last_heard_at = NULL, check_ins = 0, checked_in_at = NULL, check_ins_off = 0, "
-                "joined_at = NULL, finished_at = NULL WHERE user_id = ?",
-                (user_id,),
+                "joined_at = NULL, finished_at = NULL, forget_before = ? WHERE user_id = ?",
+                (self._stamp(), user_id),
+            )
+
+    def after_restoring(self) -> None:
+        """What an old database gets wrong about the time since."""
+        if self._erased.exists():
+            for line in self._erased.read_text().splitlines():
+                note = json.loads(line)
+                person = self.person(note["user"])
+                if person and (
+                    person.forget_before is None
+                    or person.forget_before < _moment(note["at"])
+                ):
+                    self.erase_person(note["user"])
+        with self.transaction():
+            # Or catching up would answer again what was answered in between
+            if self.get("caught_up_at"):
+                self.set("caught_up_at", self._now().timestamp())
+            self._run(
+                "UPDATE reminders SET state = 'sent' WHERE due_at < ?", self._stamp()
+            )
+            self._run(
+                "UPDATE inbox SET status = 'stopped' "
+                "WHERE status IN ('waiting', 'running', 'held')"
             )
 
     def _drop_pending(self, db: sqlite3.Connection, user_id: str) -> None:
@@ -494,9 +544,17 @@ class Store:
             text,
             self._stamp(),
         )
+        # Slack keeps the rest. One more than is shown, to know that there's more
+        self._run(
+            "DELETE FROM messages WHERE user_id = ? AND id NOT IN (SELECT id FROM "
+            "messages WHERE user_id = ? ORDER BY id DESC LIMIT ?)",
+            user_id,
+            user_id,
+            SHOWN + 1,
+        )
 
     def recent_messages(
-        self, user_id: str, limit: int = 20, max_chars: int = 12_000
+        self, user_id: str, limit: int = SHOWN, max_chars: int = 12_000
     ) -> list[dict[str, str]]:
         """The end of the conversation, as much as leaves a small model some room."""
         rows = self._all(
@@ -511,37 +569,34 @@ class Store:
         row = self._one("SELECT count(*) AS n FROM messages WHERE user_id = ?", user_id)
         return bool(row and row["n"] > len(self.recent_messages(user_id)))
 
-    def search_messages(self, user_id: str, query: str, limit: int = 6) -> list[Said]:
-        """The older messages of one person that fit the words best, in order.
-
-        The index is made on the spot. One person's messages are few, and nothing
-        needs keeping in step or deleting twice.
-        """
+    def shown_from(self, user_id: str) -> datetime | None:
+        """When the part of the conversation starts that ``recent_messages`` gives."""
         rows = self._all(
-            "SELECT role, text, created_at FROM messages WHERE user_id = ? ORDER BY id",
+            "SELECT created_at FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
             user_id,
+            len(self.recent_messages(user_id)),
         )
-        older = rows[: len(rows) - len(self.recent_messages(user_id))]
-        words = search_words(query)
-        if not older or not words:
-            return []
-        with closing(sqlite3.connect(":memory:")) as db:
+        return _moment(rows[-1]["created_at"]) if rows else None
+
+    def forget_fact(self, user_id: str, fact: str) -> None:
+        with self.transaction():
+            person = self.person(user_id)
+            if person:
+                facts = [f for f in person.facts if f != fact]
+                self.update_person(user_id, facts=facts)
+
+    def forget_conversation(self, user_id: str, *, except_job: int = 0) -> None:
+        """What was said goes, and stays unread in Slack. The plan stays."""
+        with self.transaction() as db:
+            for table in ("messages", "thread_messages"):
+                db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute(
-                "CREATE VIRTUAL TABLE said USING fts5 "
-                "(text, tokenize = 'porter unicode61 remove_diacritics 2')"
+                "UPDATE inbox SET payload = '{}', reply = NULL, error = NULL "
+                "WHERE user_id = ? AND id != ? "
+                "AND status NOT IN ('waiting', 'running', 'held')",
+                (user_id, except_job),
             )
-            db.executemany(
-                "INSERT INTO said (rowid, text) VALUES (?, ?)",
-                ((i, r["text"]) for i, r in enumerate(older)),
-            )
-            found = db.execute(
-                "SELECT rowid FROM said WHERE said MATCH ? ORDER BY bm25(said) LIMIT ?",
-                (_any_of(words), limit),
-            ).fetchall()
-        return [
-            Said(older[i]["role"], older[i]["text"], _moment(older[i]["created_at"]))
-            for i in sorted(i for (i,) in found)
-        ]
+            self.update_person(user_id, forget_before=self._now())
 
     def add_thread_message(
         self, *, channel_id: str, thread_ts: str, user_id: str, role: str, text: str
@@ -676,7 +731,7 @@ class Store:
             "JOIN sources s ON s.id = p.source_id "
             "WHERE passages_index MATCH ? "
             "ORDER BY score DESC LIMIT ?",
-            _any_of(words),
+            any_of(words),
             limit,
         )
         return [(_passage(r), r["score"]) for r in rows]
@@ -689,7 +744,7 @@ class Store:
         for word in search_words(query):
             rows = self._all(
                 "SELECT rowid FROM passages_index WHERE passages_index MATCH ? LIMIT ?",
-                _any_of([word]),
+                any_of([word]),
                 few + 1,
             )
             if len(rows) <= few:
@@ -1092,7 +1147,7 @@ class Store:
 
 _PERSON_COLUMNS = frozenset(
     "name time_zone state channel_id role language facts last_heard_at check_ins "
-    "checked_in_at check_ins_off joined_at finished_at".split()
+    "checked_in_at check_ins_off joined_at finished_at forget_before".split()
 )
 
 _SLOTS = (
@@ -1132,7 +1187,7 @@ def _passage(row: sqlite3.Row) -> Passage:
     )
 
 
-def _any_of(words: list[str]) -> str:
+def any_of(words: list[str]) -> str:
     return " OR ".join(f'"{w}"' for w in words)
 
 
@@ -1192,6 +1247,7 @@ def _person(row: sqlite3.Row) -> Person:
         check_ins_off=bool(row["check_ins_off"]),
         joined_at=_time(row["joined_at"]),
         finished_at=_time(row["finished_at"]),
+        forget_before=_time(row["forget_before"]),
     )
 
 

@@ -43,6 +43,9 @@ class OwnFile:
         )
         return {i: score for score, i in heapq.nlargest(limit, scores)}
 
+    def drop(self) -> None:
+        self.delete(self.ids())
+
     def drop_older(self) -> None:
         self._store.drop_other_vectors(self._space)
 
