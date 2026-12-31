@@ -27,9 +27,44 @@ jobs:
       - run: ruff check src tests
       - run: ruff format --check src tests
       - run: mypy src
-      - run: pytest --cov --cov-report=term --cov-fail-under=90
+      - run: pytest --ignore=tests/test_soak.py --cov --cov-report=term --cov-fail-under=90
       - name: The demo plays with no keys
         run: sherpa demo
+
+  random-weeks:
+    name: A month in made-up workspaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [0, 10, 20, 30, 40, 50]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: pytest tests/test_soak.py
+        env:
+          SOAK_FIRST: ${{ matrix.first }}
+          SOAK_SEEDS: 10
+          SOAK_DAYS: 30
+
+  litellm:
+    name: The optional LiteLLM extra
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --require-hashes -r requirements/litellm.txt
+      - run: pip install --no-deps -e . && pip install pytest
+      - run: pytest tests/test_ai.py -rs
 
   image:
     runs-on: ubuntu-latest

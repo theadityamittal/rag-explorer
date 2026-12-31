@@ -14,8 +14,9 @@ import pytest
 from sherpa.ai import AIError, Reply, ToolCall, ai_model, backup_choice, first_choice
 from sherpa.ai.backup import REST, WithBackup
 from sherpa.ai.model import for_model
+from sherpa.evals import load_cases, run_case
 from sherpa.settings import Settings
-from tests.simulator.ai import AISimulator, call, say
+from tests.simulator.ai import AISimulator, call, rules, say
 from tests.simulator.world import COORDINATOR, World
 
 if TYPE_CHECKING:
@@ -164,10 +165,9 @@ def test_ollama_problems_are_explained(ollama: OllamaSimulator) -> None:
 # --- LiteLLM -------------------------------------------------------------------
 
 
-def test_litellm_is_optional() -> None:
+def test_litellm_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "litellm", None)  # as if it isn't installed
     with pytest.raises(AIError, match=r"requirements/litellm\.txt"):
-        if "litellm" in sys.modules:  # installed here, so nothing to check
-            raise AIError("requirements/litellm.txt")
         ai_model(settings(ai_provider="litellm", ai_model="mistral/small"))
 
 
@@ -201,6 +201,25 @@ def test_litellm_gets_the_same_request(monkeypatch: pytest.MonkeyPatch) -> None:
     reply = model.reply([{"role": "user", "content": "x"}], [TOOL])
     assert reply.tool_calls[0].name == "look_up"
     assert asked[0]["model"] == "mistral/small" and asked[0]["tools"] == [TOOL]
+
+
+def test_the_real_litellm() -> None:
+    """Runs where the library is installed. CI has a job for that."""
+    pytest.importorskip("litellm")
+    service = AISimulator(rules)
+    model = ai_model(
+        settings(
+            ai_provider="litellm",
+            ai_model="openai/simulated",
+            ai_base_url=service.url,
+            ai_api_key="simulated",
+        )
+    )
+    case = next(c for c in load_cases() if c["name"] == "asks a person when told to")
+    result = run_case(model, {**case, "say": "Ask a person: is there a ramp?"})
+    service.close()
+    assert "ask_coordinator" in result.tools and not result.error
+    assert len(service.requests) >= 2 and not service.complaints
 
 
 # --- The backup ----------------------------------------------------------------

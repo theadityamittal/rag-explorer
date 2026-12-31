@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from tests.simulator.slack import Message
 
+FIRST = int(os.environ.get("SOAK_FIRST", "0"))
 SEEDS = int(os.environ.get("SOAK_SEEDS", "4"))
 DAYS = int(os.environ.get("SOAK_DAYS", "14"))
 
@@ -60,7 +61,7 @@ SLACK_FAULTS = [
 ]
 
 
-@pytest.mark.parametrize("seed", range(SEEDS))
+@pytest.mark.parametrize("seed", range(FIRST, FIRST + SEEDS))
 def test_weeks_of_random_activity(tmp_path: Path, seed: int) -> None:
     chance = random.Random(seed)
     with World(tmp_path) as world:
