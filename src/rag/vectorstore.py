@@ -14,6 +14,9 @@ from pinecone import Pinecone
 
 logger = logging.getLogger(__name__)
 
+# Pinecone accepts at most 96 text records per upsert
+_MAX_RECORDS_PER_UPSERT = 96
+
 
 @dataclass(frozen=True)
 class SearchResult:
@@ -60,7 +63,11 @@ class PineconeVectorStore:
                 record.update(metadata_list[i])
             records.append(record)
 
-        self._index.upsert_records(namespace=namespace, records=records)
+        for start in range(0, len(records), _MAX_RECORDS_PER_UPSERT):
+            self._index.upsert_records(
+                namespace=namespace,
+                records=records[start : start + _MAX_RECORDS_PER_UPSERT],
+            )
         logger.info("Upserted %d records to namespace %s", len(records), namespace)
 
     def search(
@@ -94,8 +101,8 @@ class PineconeVectorStore:
 
         return [
             SearchResult(
-                id=hit["_id"],
-                score=hit["_score"],
+                id=_hit_field(hit, "id"),
+                score=_hit_field(hit, "score"),
                 text=hit.get("fields", {}).get("chunk_text", ""),
                 metadata={
                     k: v for k, v in hit.get("fields", {}).items() if k != "chunk_text"
@@ -108,3 +115,13 @@ class PineconeVectorStore:
         """Delete all vectors in a namespace."""
         self._index.delete(delete_all=True, namespace=namespace)
         logger.info("Deleted namespace %s", namespace)
+
+
+def _hit_field(hit: Any, name: str) -> Any:
+    """Read a hit's id or score.
+
+    Raw responses and pinecone < 9 use ``_id``/``_score``; newer releases return
+    objects that only answer to ``id``/``score``.
+    """
+    wire_name = f"_{name}"
+    return hit[wire_name] if wire_name in hit else hit[name]

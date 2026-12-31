@@ -102,3 +102,41 @@ class TestPineconeVectorStore:
         result = SearchResult(id="id1", score=0.9, text="hello", metadata={})
         with pytest.raises(AttributeError):
             result.score = 0.5
+
+
+class TestRealClientShapes:
+    """The mocks above return dicts; the installed client returns its own objects."""
+
+    @patch("rag.vectorstore.Pinecone")
+    def test_search_reads_the_installed_clients_hits(self, mock_pinecone_cls):
+        import msgspec
+        from pinecone.models.vectors.search import SearchRecordsResponse
+
+        wire = (
+            b'{"result": {"hits": [{"_id": "id1", "_score": 0.5, "fields": '
+            b'{"chunk_text": "Hi", "source_url": "https://e.org"}}]}, '
+            b'"usage": {"read_units": 1}}'
+        )
+        mock_pinecone_cls.return_value.Index.return_value.search.return_value = (
+            msgspec.json.decode(wire, type=SearchRecordsResponse)
+        )
+
+        store = PineconeVectorStore(api_key="k", index_name="i")
+        results = store.search(query="q", namespace="W1")
+
+        assert [(r.id, r.score, r.text) for r in results] == [("id1", 0.5, "Hi")]
+        assert results[0].metadata == {"source_url": "https://e.org"}
+
+    @patch("rag.vectorstore.Pinecone")
+    def test_upsert_splits_long_pages_into_batches(self, mock_pinecone_cls):
+        index = mock_pinecone_cls.return_value.Index.return_value
+        store = PineconeVectorStore(api_key="k", index_name="i")
+
+        store.upsert(
+            texts=[f"t{i}" for i in range(200)],
+            ids=[f"id{i}" for i in range(200)],
+            namespace="W1",
+        )
+
+        sizes = [len(c.kwargs["records"]) for c in index.upsert_records.call_args_list]
+        assert sizes == [96, 96, 8]

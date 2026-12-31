@@ -203,3 +203,45 @@ class TestScrapeSite:
 
         pages = scrape_site("https://example.com", max_pages=10)
         assert len(pages) == 1  # Same URL not visited twice
+
+
+def _page(url: str, html: str, content_type: str = "text/html; charset=utf-8"):
+    response = MagicMock(text=html, url=url, headers={"content-type": content_type})
+    return response
+
+
+class TestRealWebsites:
+    @patch("rag.scraper.httpx")
+    def test_follows_links_after_redirect_to_www(self, mock_httpx):
+        site = {
+            "https://example.org": _page(
+                "https://www.example.org/", '<p>Home</p><a href="/volunteer">V</a>'
+            ),
+            "https://www.example.org/volunteer": _page(
+                "https://www.example.org/volunteer", "<p>Join us</p>"
+            ),
+        }
+        mock_httpx.get.side_effect = lambda url, **_: site[url]
+
+        pages = scrape_site("https://example.org")
+
+        assert [p.text for p in pages] == ["Home", "Join us"]
+
+    @patch("rag.scraper.httpx")
+    def test_skips_files_that_are_not_web_pages(self, mock_httpx):
+        site = {
+            "https://example.org": _page(
+                "https://example.org", '<p>Home</p><a href="/report.pdf">PDF</a>'
+            ),
+            "https://example.org/report.pdf": _page(
+                "https://example.org/report.pdf", "%PDF-1.7", "application/pdf"
+            ),
+        }
+        mock_httpx.get.side_effect = lambda url, **_: site[url]
+
+        assert len(scrape_site("https://example.org")) == 1
+
+    @patch("rag.scraper.httpx")
+    def test_stops_when_told_to(self, mock_httpx):
+        assert scrape_site("https://example.org", should_stop=lambda: True) == []
+        mock_httpx.get.assert_not_called()

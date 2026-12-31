@@ -8,10 +8,14 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +47,14 @@ def scrape_page(url: str, *, timeout: float = 30.0) -> ScrapedPage:
 
     Raises:
         httpx.HTTPStatusError: On non-2xx responses.
+        ValueError: When the URL isn't an HTML page (a PDF, an image, ...).
     """
     response = httpx.get(url, timeout=timeout, follow_redirects=True)
     response.raise_for_status()
+
+    content_type = response.headers.get("content-type", "")
+    if isinstance(content_type, str) and content_type and "html" not in content_type:
+        raise ValueError(f"not an HTML page: {content_type}")
 
     raw_html = response.text
     soup = BeautifulSoup(raw_html, "lxml")
@@ -102,13 +111,18 @@ def scrape_site(
     *,
     max_pages: int = 50,
     timeout: float = 30.0,
+    should_stop: Callable[[], bool] | None = None,
 ) -> list[ScrapedPage]:
     """Crawl a site starting from start_url, following same-domain links.
+
+    The domain is the one the first page ends up on, so a site that redirects
+    example.org to www.example.org is still crawled in full.
 
     Args:
         start_url: The starting URL to crawl.
         max_pages: Maximum number of pages to scrape.
         timeout: HTTP request timeout per page.
+        should_stop: Checked before each page; return True to stop early.
 
     Returns:
         List of ScrapedPage objects, one per successfully scraped page.
@@ -120,6 +134,10 @@ def scrape_site(
     pages: list[ScrapedPage] = []
 
     while to_visit and len(pages) < max_pages:
+        if should_stop is not None and should_stop():
+            logger.warning("Stopped crawling %s after %d pages", start_url, len(pages))
+            break
+
         url = to_visit.pop(0)
         normalized = _normalize_url(url)
 
@@ -129,6 +147,9 @@ def scrape_site(
 
         try:
             page = scrape_page(url, timeout=timeout)
+            if not pages:
+                domain = urlparse(page.url).netloc or domain
+            visited.add(_normalize_url(page.url))
             pages.append(page)
             logger.info("Scraped %s (%d chars)", url, len(page.text))
 
@@ -136,7 +157,7 @@ def scrape_site(
             soup = BeautifulSoup(page.raw_html, "lxml")
             for link in soup.find_all("a", href=True):
                 href_val = str(link["href"])
-                full_url = urljoin(url, href_val)
+                full_url = urljoin(page.url, href_val)
                 parsed = urlparse(full_url)
                 if parsed.netloc == domain and _normalize_url(full_url) not in visited:
                     to_visit.append(full_url)
