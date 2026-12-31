@@ -70,7 +70,9 @@ class Agent:
         """
         store = turn.store
         history: list[dict[str, Any]] = (
-            [*store.recent_messages(turn.person.user_id)] if turn.is_private else []
+            [*store.recent_messages(turn.person.user_id)]
+            if turn.is_private
+            else [*store.thread_messages(turn.person.channel_id, turn.thread_ts)]
         )
         exchange: list[dict[str, Any]] = [{"role": "user", "content": text}]
         shown = [text, turn.setup.website, *(m["content"] for m in history)]
@@ -92,17 +94,17 @@ class Agent:
             note = "\n\n" + already_done(results)
 
         for round_number in range(1, MAX_ROUNDS + 1):
-            if store.stop_requested(turn.job_id):
-                raise StoppedError
+            is_stopped = _is_stopped(turn)
             prompt = system_prompt(turn) + found + note
             offered = {t.name: t for t in self._tools if t.available(turn)}
             use_tools = (
                 may_act
+                and not is_stopped
                 and round_number < MAX_ROUNDS
                 and calls < MAX_TOOL_CALLS
                 and unreadable < MAX_UNREADABLE
             )
-            if unreadable:
+            if unreadable and not is_stopped:
                 prompt += CALL_AGAIN if use_tools else NO_TOOLS
             try:
                 reply = self._model.reply(
@@ -123,6 +125,7 @@ class Agent:
                 by=reply.by,
             )
             shown.append(prompt)
+            _is_stopped(turn)
             if not reply.tool_calls or not use_tools:
                 said = checks.finish(
                     reply.text, passages=turn.passages, shown="\n".join(shown)
@@ -166,9 +169,9 @@ class Agent:
             exchange.append(reply.as_message())
             for call in reply.tool_calls:
                 calls += 1
-                if store.stop_requested(turn.job_id):
-                    raise StoppedError
-                if calls > MAX_TOOL_CALLS:
+                if _is_stopped(turn):
+                    result = _error("Not run, they pressed stop")
+                elif calls > MAX_TOOL_CALLS:
                     result = _error("Not run, that's enough for one message")
                 else:
                     result = self._call(turn, call, offered, on_tool)
@@ -293,6 +296,19 @@ class Agent:
         if unfinished:
             turn.store.finish_action(action.id, result)
         return json.dumps(result, ensure_ascii=False)
+
+
+def _is_stopped(turn: Turn) -> bool:
+    """Whether they pressed stop.
+
+    That ends it on the spot, unless something was already done for them. Then they
+    hear about that, and nothing more is started.
+    """
+    if not turn.store.stop_requested(turn.job_id):
+        return False
+    if not any(a.changes for a in turn.store.actions(turn.job_id)):
+        raise StoppedError
+    return True
 
 
 def _sent(turn: Turn) -> str:

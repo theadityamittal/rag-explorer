@@ -77,9 +77,7 @@ def build_app(
 
     @app.event("app_home_opened")
     def on_home(event: Body) -> None:
-        if event.get("tab") == "messages":
-            slack.suggest_prompts(event["channel"], views.PROMPTS)
-        else:
+        if event.get("tab") == "home":
             jobs.show_home(event["user"])
 
     @app.event("agent_session_stopped")
@@ -87,6 +85,23 @@ def build_app(
         store.request_stop(channel_id=event["channel"], thread_ts=event["thread_ts"])
 
     # --- Buttons ---
+
+    @app.action("stop_answer")
+    def on_stop_answer(ack: Ack, body: Body) -> None:
+        ack()
+        key = body["actions"][0]["value"]
+        if not store.request_stop_of(key, user_id=body["user"]["id"]):
+            return
+        try:
+            slack.change_working(
+                key=key,
+                channel=body["channel"]["id"],
+                ts=body["message"]["ts"],
+                text=views.STOPPING,
+                can_stop=False,
+            )
+        except (SlackClientError, OSError) as e:
+            logger.info("Couldn't show that it's stopping: %s", e)
 
     @app.action("open_setup")
     def on_open_setup(ack: Ack, body: Body, client: WebClient) -> None:
@@ -154,11 +169,17 @@ def build_app(
     def on_carry_on(ack: Ack, body: Body) -> None:
         ack()
         channel, ts = body["channel"]["id"], body["message"]["ts"]
+        thread_ts = body["message"].get("thread_ts", "")
         add(
             key=f"carry_on:{channel}:{ts}",
             user_id=body["user"]["id"],
             kind="message",
-            payload={"channel": channel, "ts": ts, "thread_ts": ts, "text": CARRY_ON},
+            payload={
+                "channel": channel,
+                "ts": ts,
+                "thread_ts": thread_ts,
+                "text": CARRY_ON,
+            },
         )
 
     @app.action("check_in_stop")

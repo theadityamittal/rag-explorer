@@ -17,19 +17,26 @@ def message_job(event: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not event.get("user") or not event.get("ts"):
         return None
+    ts, thread_ts = event["ts"], event.get("thread_ts") or ""
+    if event["channel"].startswith("D"):
+        # A direct message is one conversation. Only what's written in a thread is
+        # answered in it
+        thread_ts = "" if thread_ts == ts else thread_ts
+    else:
+        thread_ts = thread_ts or ts
     files = [
         {k: f[k] for k in _FILE_FIELDS if k in f} for f in event.get("files") or []
     ]
     if not (event.get("text") or "").strip() and not files:
         return None
     return {
-        "key": f"message:{event['channel']}:{event['ts']}",
+        "key": f"message:{event['channel']}:{ts}",
         "user_id": event["user"],
         "kind": "message",
         "payload": {
             "channel": event["channel"],
-            "ts": event["ts"],
-            "thread_ts": event.get("thread_ts") or event["ts"],
+            "ts": ts,
+            "thread_ts": thread_ts,
             "text": event.get("text") or "",
             "files": files,
         },

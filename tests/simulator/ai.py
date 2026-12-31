@@ -203,6 +203,12 @@ def check_request(request: dict[str, Any]) -> str:
 ROLES = ("greeter", "driver", "warehouse", "tutor")
 
 
+def replies(*messages: dict[str, Any]) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """A model that says these things, one after the other."""
+    queue = list(messages)
+    return lambda _: queue.pop(0)
+
+
 def rules(request: dict[str, Any]) -> dict[str, Any]:
     """A plain but sensible agent: enough to push every tool through its real path."""
     messages = request["messages"]

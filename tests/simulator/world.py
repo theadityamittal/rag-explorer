@@ -175,5 +175,6 @@ class World:
             if m.metadata
         ]
         assert len(keys) == len(set(keys)), "something was posted twice"
+        assert not [k for k in keys if k.startswith("working:")], "a note was left"
         last = {(c, t): s for c, t, s in self.slack.statuses}
         assert set(last.values()) <= {"active"}, "still says it's working"

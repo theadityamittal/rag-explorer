@@ -36,13 +36,14 @@ APP_TOKEN = "xapp-simulated"
 # What each method needs, from docs.slack.dev
 SCOPES = {
     "agents.sessions.setStatus": "chat:write",
-    "assistant.threads.setSuggestedPrompts": "assistant:write",
     "auth.test": "",
     "apps.connections.open": "",
     "chat.appendStream": "chat:write",
+    "chat.delete": "chat:write",
     "chat.postMessage": "chat:write",
     "chat.startStream": "chat:write",
     "chat.stopStream": "chat:write",
+    "chat.update": "chat:write",
     "conversations.history": "im:history",
     "conversations.info": "channels:read",
     "conversations.invite": "channels:write.invites",
@@ -104,6 +105,11 @@ class Message:
         return out
 
 
+def _is_note(message: Message) -> bool:
+    key = message.metadata.get("event_payload", {}).get("key", "")
+    return key.startswith("working:")
+
+
 class SlackSimulator:
     """The workspace, its people, and what they can do."""
 
@@ -120,7 +126,7 @@ class SlackSimulator:
         self.views: list[tuple[str, dict[str, Any]]] = []
         self.uploads: dict[str, dict[str, Any]] = {}
         self.statuses: list[tuple[str, str, str]] = []
-        self.prompts: dict[str, list[dict[str, str]]] = {}
+        self.notes: list[tuple[str, str]] = []  # "Working on it" and the like
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.faults: dict[str, list[str]] = defaultdict(list)
         self.refused: list[tuple[str, str]] = []
@@ -558,7 +564,22 @@ class SlackSimulator:
             args.get("metadata") or {},
         )
         self.messages.append(message)
+        if _is_note(message):
+            self.notes.append((message.channel, message.text))
         return {"ts": message.ts, "channel": message.channel}
+
+    def api_chat_update(self, args: Any) -> dict[str, Any]:
+        message = self._message(args["channel"], args["ts"])
+        check_blocks(args.get("blocks") or [])
+        message.text = args.get("text", "")
+        message.blocks = args.get("blocks") or []
+        message.metadata = args.get("metadata") or {}
+        self.notes.append((message.channel, message.text))
+        return {"ts": message.ts, "channel": message.channel}
+
+    def api_chat_delete(self, args: Any) -> dict[str, Any]:
+        self.messages.remove(self._message(args["channel"], args["ts"]))
+        return {}
 
     def api_chat_startStream(self, args: Any) -> dict[str, Any]:
         if not self.supports_streaming:
@@ -612,15 +633,6 @@ class SlackSimulator:
         if not args.get("thread_ts"):
             raise SlackError("thread_ts_required")
         self.statuses.append((args["channel_id"], args["thread_ts"], args["status"]))
-        return {}
-
-    def api_assistant_threads_setSuggestedPrompts(self, args: Any) -> dict[str, Any]:
-        prompts = args["prompts"]
-        if isinstance(prompts, str):
-            prompts = json.loads(prompts)
-        if not 1 <= len(prompts) <= 4:
-            raise SlackError("invalid_arguments")
-        self.prompts[args["channel_id"]] = prompts
         return {}
 
     def api_conversations_open(self, args: Any) -> dict[str, Any]:

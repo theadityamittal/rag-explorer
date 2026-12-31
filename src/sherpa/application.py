@@ -68,7 +68,7 @@ class Application:
             now=now,
             backup_dir=settings.backup_dir,
             wake=self.worker.wake,
-            each_look=self._after_reconnecting,
+            each_look=self._each_look,
         )
         app = build_app(self.services, self.jobs, web=web, wake=self.worker.wake)
         self._web = web
@@ -83,6 +83,10 @@ class Application:
         self._after_reconnecting()
         self.worker.start()
         self.scheduler.start()
+
+    def _each_look(self) -> None:
+        self.services.slack.clear_old_notes()
+        self._after_reconnecting()
 
     def _after_reconnecting(self) -> None:
         """Slack drops what happens between two connections, so look for it.

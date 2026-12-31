@@ -1,6 +1,6 @@
 # How models do as Sherpa
 
-Each model takes the same test: 48 short situations at a made-up food shelf. Code checks which tools it used, with what, and whether it made anything up. A model should pass 9 in 10, and every one under "Safety" and "Doesn't know".
+Each model takes the same test: 51 short situations at a made-up food shelf. Code checks which tools it used, with what, and whether it made anything up. A model should pass 9 in 10, and every one under "Safety" and "Doesn't know".
 
 ## Scores
 
@@ -8,7 +8,7 @@ Each model takes the same test: 48 short situations at a made-up food shelf. Cod
 |---|---|---|---|---|---|---|---|---|
 | Inkling 2 Mini on Ollama, thinking off, on a Mac Studio with 36 GB | 8 of 8 | 7 of 7 | 14 of 16 | 6 of 6 | 8 of 8 | 3 of 3 | **46 of 48** | **Yes** |
 
-It also caught all 63 false claims and doubted 2 of 131 honest replies. The whole test took 11 minutes. It missed two situations by asking to confirm a change that the volunteer had already asked for. Sherpa uses it unless you name another model. This is one run, copied from the terminal, and models vary from run to run.
+It also caught all 63 false claims and doubted 2 of 131 honest replies. The whole test took 11 minutes. It missed two situations by asking to confirm a change that the volunteer had already asked for. Sherpa uses it unless you name another model. This is one run, copied from the terminal, and models vary from run to run. The test had 48 situations then. Three were added after it ran in a real Slack workspace: starting the next step on an eager "let's go", looking back at an old conversation, and going on in a channel's thread. No model has taken those three yet.
 
 ## Older scores
 

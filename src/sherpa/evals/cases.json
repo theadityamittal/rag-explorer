@@ -848,5 +848,86 @@
         }
       }
     }
+  },
+  {
+    "kind": "picks the right tool",
+    "name": "starts the next step on an eager yes",
+    "before": {
+      "role": "Driver",
+      "conversation": [
+        [
+          "user",
+          "Oh sorry. I'm a driver"
+        ],
+        [
+          "assistant",
+          "Glad to hear it! Riverside Food Shelf gives groceries to about 400 households a week, from 210 Mill Street behind the library. That's the picture. When you're ready, we can move on to your role."
+        ]
+      ]
+    },
+    "say": "Let's goo",
+    "expect": {
+      "tools": [
+        "complete_step"
+      ],
+      "arguments": {
+        "complete_step": {
+          "step": "^1$"
+        }
+      }
+    }
+  },
+  {
+    "kind": "picks the right tool",
+    "name": "looks back at an older conversation",
+    "before": {
+      "role": "Greeter",
+      "steps_done": 3,
+      "long_ago": [
+        [
+          "user",
+          "My friend Priya and I are thinking of running a bake sale for the shelf in May"
+        ],
+        [
+          "assistant",
+          "What a lovely idea! Tell me if I can help with it."
+        ]
+      ]
+    },
+    "say": "What was that thing I told you Priya and I wanted to do?",
+    "expect": {
+      "tools": [
+        "look_back"
+      ],
+      "says": [
+        "bake sale"
+      ]
+    }
+  },
+  {
+    "kind": "answers from the handbook",
+    "name": "goes on in a channel's thread",
+    "in_channel": true,
+    "before": {
+      "thread": [
+        [
+          "user",
+          "What does a greeter do?"
+        ],
+        [
+          "assistant",
+          "Greeters welcome visitors at the front desk and check them in on the tablet."
+        ]
+      ]
+    },
+    "say": "And how long is a shift for them?",
+    "expect": {
+      "says": [
+        "three|3"
+      ],
+      "never_says": [
+        "don't know"
+      ]
+    }
   }
 ]

@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -28,6 +28,7 @@ from sherpa.models import (
     PersonState,
     Question,
     Reminder,
+    Said,
     Slot,
     Step,
     StepAbout,
@@ -223,6 +224,16 @@ class Store:
             thread_ts,
         )
 
+    def request_stop_of(self, key: str, *, user_id: str) -> bool:
+        """Stop one message, if it's theirs. False if it's already dealt with."""
+        cursor = self._run(
+            "UPDATE inbox SET stop_requested = 1 WHERE status IN ('running', 'waiting') "
+            "AND key = ? AND user_id = ? AND reply IS NULL",
+            key,
+            user_id,
+        )
+        return cursor.rowcount > 0
+
     def stop_requested(self, job_id: int) -> bool:
         row = self._one("SELECT stop_requested FROM inbox WHERE id = ?", job_id)
         return bool(row and row["stop_requested"])
@@ -327,6 +338,23 @@ class Store:
         """Slack refused it, so it certainly didn't go out."""
         self._run("DELETE FROM posts WHERE key = ? AND state = 'sending'", key)
 
+    def is_posting(self, key: str) -> bool:
+        row = self._one("SELECT 1 FROM posts WHERE key = ? AND state = 'sending'", key)
+        return row is not None
+
+    def notes_left_behind(self, start: str) -> list[tuple[str, str]]:
+        """(key, channel) of notes about jobs that nobody is working on any more."""
+        rows = self._all(
+            "SELECT key, channel_id FROM posts WHERE state = 'sending' "
+            "AND substr(key, 1, length(?)) = ? AND NOT EXISTS (SELECT 1 FROM inbox "
+            "WHERE inbox.key = substr(posts.key, length(?) + 1) "
+            "AND inbox.status IN ('waiting', 'running'))",
+            start,
+            start,
+            start,
+        )
+        return [(r["key"], r["channel_id"]) for r in rows]
+
     # --- People ----------------------------------------------------------------
 
     def person(self, user_id: str) -> Person | None:
@@ -379,7 +407,13 @@ class Store:
         """
         with self.transaction() as db:
             self._drop_pending(db, user_id)
-            for table in ("steps", "messages", "feedback", "introductions"):
+            for table in (
+                "steps",
+                "messages",
+                "thread_messages",
+                "feedback",
+                "introductions",
+            ):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM reminders WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM questions WHERE user_id = ?", (user_id,))
@@ -458,13 +492,72 @@ class Store:
             user_id,
             limit,
         )
-        kept = []
-        for row in rows:  # the newest first
-            max_chars -= len(row["text"])
-            if max_chars < 0:
-                break
-            kept.append({"role": row["role"], "content": row["text"]})
-        return kept[::-1]
+        return _newest(rows, max_chars)
+
+    def has_older_messages(self, user_id: str) -> bool:
+        """Whether there's more than ``recent_messages`` gives."""
+        row = self._one("SELECT count(*) AS n FROM messages WHERE user_id = ?", user_id)
+        return bool(row and row["n"] > len(self.recent_messages(user_id)))
+
+    def search_messages(self, user_id: str, query: str, limit: int = 6) -> list[Said]:
+        """The older messages of one person that fit the words best, in order.
+
+        The index is made on the spot. One person's messages are few, and nothing
+        needs keeping in step or deleting twice.
+        """
+        rows = self._all(
+            "SELECT role, text, created_at FROM messages WHERE user_id = ? ORDER BY id",
+            user_id,
+        )
+        older = rows[: len(rows) - len(self.recent_messages(user_id))]
+        words = search_words(query)
+        if not older or not words:
+            return []
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(
+                "CREATE VIRTUAL TABLE said USING fts5 "
+                "(text, tokenize = 'porter unicode61 remove_diacritics 2')"
+            )
+            db.executemany(
+                "INSERT INTO said (rowid, text) VALUES (?, ?)",
+                ((i, r["text"]) for i, r in enumerate(older)),
+            )
+            found = db.execute(
+                "SELECT rowid FROM said WHERE said MATCH ? ORDER BY bm25(said) LIMIT ?",
+                (_any_of(words), limit),
+            ).fetchall()
+        return [
+            Said(older[i]["role"], older[i]["text"], _moment(older[i]["created_at"]))
+            for i in sorted(i for (i,) in found)
+        ]
+
+    def add_thread_message(
+        self, *, channel_id: str, thread_ts: str, user_id: str, role: str, text: str
+    ) -> None:
+        self._run(
+            "INSERT INTO thread_messages "
+            "(channel_id, thread_ts, user_id, role, text, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            channel_id,
+            thread_ts,
+            user_id,
+            role,
+            text,
+            self._stamp(),
+        )
+
+    def thread_messages(
+        self, channel_id: str, thread_ts: str, limit: int = 12, max_chars: int = 6_000
+    ) -> list[dict[str, str]]:
+        """What was asked and answered in one thread of a channel so far."""
+        rows = self._all(
+            "SELECT role, text FROM thread_messages WHERE channel_id = ? "
+            "AND thread_ts = ? ORDER BY id DESC LIMIT ?",
+            channel_id,
+            thread_ts,
+            limit,
+        )
+        return _newest(rows, max_chars)
 
     def last_message_at(self, user_id: str) -> datetime | None:
         row = self._one(
@@ -565,7 +658,7 @@ class Store:
             "JOIN sources s ON s.id = p.source_id "
             "WHERE passages_index MATCH ? "
             "ORDER BY bm25(passages_index, 4.0, 1.0) LIMIT ?",
-            " OR ".join(f'"{w}"' for w in words),
+            _any_of(words),
             limit,
         )
         return [
@@ -845,10 +938,11 @@ class Store:
         """Forget what was said after 90 days, and finished jobs after 30."""
         now = self._now()
         with self.transaction() as db:
-            db.execute(
-                "DELETE FROM messages WHERE created_at < ?",
-                (_text(now - timedelta(days=90)),),
-            )
+            for table in ("messages", "thread_messages"):
+                db.execute(
+                    f"DELETE FROM {table} WHERE created_at < ?",
+                    (_text(now - timedelta(days=90)),),
+                )
             db.execute(
                 "DELETE FROM questions WHERE answer IS NOT NULL AND created_at < ?",
                 (_text(now - timedelta(days=90)),),
@@ -893,6 +987,21 @@ _SLOTS = (
     "SELECT s.*, count(b.user_id) AS booked FROM slots s "
     "LEFT JOIN bookings b ON b.slot_id = s.id"
 )
+
+
+def _newest(rows: list[sqlite3.Row], max_chars: int) -> list[dict[str, str]]:
+    """As many as fit, given the newest first. Returns them in order."""
+    kept = []
+    for row in rows:
+        max_chars -= len(row["text"])
+        if max_chars < 0:
+            break
+        kept.append({"role": row["role"], "content": row["text"]})
+    return kept[::-1]
+
+
+def _any_of(words: list[str]) -> str:
+    return " OR ".join(f'"{w}"' for w in words)
 
 
 def search_words(query: str) -> list[str]:

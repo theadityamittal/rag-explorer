@@ -36,15 +36,8 @@ DELETE_CONFIRM = (
     "Delete",
 )
 
-PROMPTS = [
-    {"title": "What's next for me?", "message": "What's my next onboarding step?"},
-    {"title": "Show my plan", "message": "Show me my onboarding plan."},
-    {
-        "title": "Ask about the organization",
-        "message": "What does the organization do?",
-    },
-    {"title": "Book orientation", "message": "When can I come to orientation?"},
-]
+WORKING = "Working on it…"
+STOPPING = "Stopping…"
 
 
 # --- Pieces --------------------------------------------------------------------
@@ -108,6 +101,12 @@ def escape(value: str) -> str:
 
 def markdown(value: str) -> list[Block]:
     return [{"type": "markdown", "text": value}]
+
+
+def working(value: str, key: str = "") -> list[Block]:
+    """Shown while an answer is on its way. The key is of the message it answers."""
+    stop = [_actions(_button("Stop", "stop_answer", value=key))] if key else []
+    return [_small(value), *stop]
 
 
 def rate_answer(key: str) -> list[Block]:

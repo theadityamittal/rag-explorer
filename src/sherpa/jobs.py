@@ -175,11 +175,9 @@ class Jobs:
 
     def _answer(self, job: Job, turn: Turn, message: str) -> None:
         channel, thread_ts = job.payload["channel"], job.payload["thread_ts"]
-        self._slack.set_status(
-            channel=channel, thread_ts=thread_ts, status="processing"
-        )
+        live = self._slack.reply(channel=channel, thread_ts=thread_ts, key=job.key)
+        live.start()
         try:
-            live = self._slack.reply(channel=channel, thread_ts=thread_ts)
             on_tool = live.show_tool if turn.is_private else (lambda *_: None)
             answer = self._s.agent.answer(turn, message, on_tool=on_tool)
 
@@ -189,18 +187,24 @@ class Jobs:
                     job.id,
                     json.dumps({"text": answer.text, "rate": answer.used_handbook}),
                 )
-                if turn.is_private:
-                    self._store.add_message(job.user_id, "user", message)
-                    self._store.add_message(job.user_id, "assistant", answer.text)
+                for role, text in (("user", message), ("assistant", answer.text)):
+                    if turn.is_private:
+                        self._store.add_message(job.user_id, role, text)
+                    else:
+                        self._store.add_thread_message(
+                            channel_id=channel,
+                            thread_ts=thread_ts,
+                            user_id=job.user_id,
+                            role=role,
+                            text=text,
+                        )
             live.finish(
                 key=f"reply:{job.key}",
                 text=answer.text,
                 blocks=views.rate_answer(job.key) if answer.used_handbook else [],
             )
         finally:
-            self._slack.set_status(
-                channel=channel, thread_ts=thread_ts, status="active"
-            )
+            live.close()
 
     def _send_saved(self, job: Job, channel: str, thread_ts: str) -> None:
         saved = json.loads(job.reply or "{}")
@@ -214,6 +218,7 @@ class Jobs:
                 *(views.rate_answer(job.key) if saved["rate"] else []),
             ],
         )
+        self._slack.clear_working(key=job.key, channel=channel)
 
     def _hear_from(self, job: Job) -> Person:
         """Note that someone wrote, and bring what we know about them up to date."""
@@ -286,6 +291,7 @@ class Jobs:
                 thread_ts=job.payload["thread_ts"],
                 text=FAILED,
             )
+            self._slack.clear_working(key=job.key, channel=job.payload["channel"])
         elif job.kind in _FAILED_FOR:
             to = job.payload.get("by") or job.payload.get("tell") or job.user_id
             if to != SYSTEM:

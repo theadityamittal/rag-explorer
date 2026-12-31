@@ -5,6 +5,7 @@ from __future__ import annotations
 from sherpa.agent.tools.base import Tool, ToolError, Turn
 from sherpa.agent.tools.coordinators import TeamProgress
 from sherpa.agent.tools.handbook import AskCoordinator, SearchHandbook
+from sherpa.agent.tools.memory import LookBack
 from sherpa.agent.tools.people import (
     BookOrientation,
     CancelOrientation,
@@ -17,6 +18,7 @@ from sherpa.agent.tools.plan import ChangePlan, CompleteStep, CreatePlan, Rememb
 
 ALL_TOOLS: tuple[Tool, ...] = (
     SearchHandbook(),
+    LookBack(),
     AskCoordinator(),
     CreatePlan(),
     CompleteStep(),

@@ -12,7 +12,7 @@ from slack_sdk.errors import SlackApiError, SlackRequestError
 from sherpa import jobs
 from sherpa.store import Store
 from sherpa.worker import MAX_STARTS
-from tests.simulator.ai import call, rules, say
+from tests.simulator.ai import call, replies, rules, say
 from tests.simulator.world import COORDINATOR
 
 if TYPE_CHECKING:
@@ -25,6 +25,11 @@ PARKING = "Where can I park my car?"
 
 def answers(world: World, user_id: str, words: str) -> int:
     return sum(words in m.text for m in world.slack.seen_by(user_id))
+
+
+def thread(world: World, user_id: str) -> str:
+    """A thread under the last thing Sherpa wrote to them."""
+    return world.slack.seen_by(user_id)[-1].ts
 
 
 # --- Events --------------------------------------------------------------------
@@ -188,7 +193,7 @@ def test_a_live_message_slack_will_not_close_is_not_sent_twice(
 
     shelf.onboard("UANA", "Ana")
     monkeypatch.setattr(ChatStream, "stop", picky)
-    shelf.ask("UANA", PARKING)
+    shelf.ask("UANA", PARKING, thread_ts=thread(shelf, "UANA"))
     assert answers(shelf, "UANA", "library's lot") == 1
 
 
@@ -220,11 +225,6 @@ def test_a_message_that_always_brings_it_down_is_given_up(
 
 def with_brain(world: World, brain: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
     world.ai.brain = brain
-
-
-def replies(*messages: dict[str, Any]) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    queue = list(messages)
-    return lambda _: queue.pop(0)
 
 
 @pytest.mark.parametrize(
@@ -318,13 +318,21 @@ def test_a_tool_that_breaks(shelf: World) -> None:
         ("chat.stopStream", "internal_error"),
         ("agents.sessions.setStatus", "feature_disabled"),
         ("chat.postMessage", "ratelimited"),
+        ("chat.postMessage", "http_500"),
+        ("chat.postMessage", "restricted_action"),
+        ("chat.update", "http_500"),
+        ("chat.delete", "http_500"),
+        ("chat.delete", "lost_answer"),
         ("users.info", "http_500"),
     ],
 )
 def test_trouble_with_one_slack_call(shelf: World, method: str, fault: str) -> None:
     shelf.onboard("UANA", "Ana")
     shelf.slack.fail(method, fault)
-    shelf.ask("UANA", PARKING)
+    is_live = "tream" in method or "Status" in method
+    shelf.ask("UANA", PARKING, thread_ts=thread(shelf, "UANA") if is_live else "")
+    assert not shelf.slack.faults[method]  # the trouble did happen
+    shelf.pass_time(minutes=1)  # a note that couldn't be taken away goes now
     done = [m for m in shelf.slack.seen_by("UANA") if not m.is_streaming]
     assert sum("library's lot" in m.text for m in done) == 1
 
@@ -333,26 +341,28 @@ def test_a_workspace_without_live_replies(shelf: World) -> None:
     shelf.slack.supports_streaming = False
     shelf.onboard("UANA", "Ana")
     shelf.slack.refused.clear()
-    answer = shelf.ask("UANA", PARKING)
+    answer = shelf.ask("UANA", PARKING, thread_ts=thread(shelf, "UANA"))
     assert "library's lot" in answer.text
     assert answer.blocks[0]["type"] == "markdown"
     shelf.slack.refused.clear()
 
 
-@pytest.mark.parametrize("method", ["chat.postMessage", "chat.stopStream"])
+@pytest.mark.parametrize("lost", ["the note", "the answer", "a live answer"])
 def test_an_answer_that_went_out_though_the_line_dropped(
-    shelf: World, method: str
+    shelf: World, lost: str
 ) -> None:
     """The retry finds the message by its mark and doesn't send it again."""
     shelf.onboard("UANA", "Ana")
-    if method == "chat.postMessage":
-        shelf.slack.fail(method, "lost_answer")
-        shelf.ask("UANA", "Hello there")
-        assert answers(shelf, "UANA", "Hello! Which role are you joining") == 1
+    where = ""
+    if lost == "a live answer":
+        shelf.slack.fail("chat.stopStream", "lost_answer")
+        where = thread(shelf, "UANA")
     else:
-        shelf.slack.fail(method, "lost_answer")
-        shelf.ask("UANA", PARKING)
-        assert answers(shelf, "UANA", "library's lot") == 1
+        first = [] if lost == "the note" else ["ok"]
+        shelf.slack.fail("chat.postMessage", *first, "lost_answer")
+    shelf.ask("UANA", PARKING, thread_ts=where)
+    assert answers(shelf, "UANA", "library's lot") == 1
+    assert not any(shelf.slack.faults.values())
 
 
 def test_the_connection_drops_and_comes_back(shelf: World) -> None:
@@ -462,7 +472,33 @@ def test_a_crash_in_the_middle_of_a_message(
         assert now == done + 1
 
 
-def test_stop_means_stop(shelf: World) -> None:
+def test_a_crash_leaves_no_note_behind(
+    shelf: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It dies with the answer saved and "Working on it" still on their screen."""
+    shelf.onboard("UANA", "Ana")
+
+    class CrashError(BaseException):
+        pass
+
+    crashed = threading.Event()
+
+    def crash(**_: Any) -> None:
+        crashed.set()
+        raise CrashError
+
+    monkeypatch.setattr(threading, "excepthook", lambda _: None)
+    monkeypatch.setattr(shelf.sherpa.services.slack, "post_once", crash)
+    monkeypatch.setattr(shelf.sherpa.services.slack, "clear_working", crash)
+    shelf.slack.say("UANA", PARKING)
+    assert crashed.wait(10)
+    shelf.restart()
+    assert answers(shelf, "UANA", "library's lot") == 1
+    assert answers(shelf, "UANA", "Working on it") == 0
+
+
+@pytest.mark.parametrize("where", ["direct", "thread"])
+def test_stop_means_stop(shelf: World, where: str) -> None:
     shelf.onboard("UANA", "Ana")
     reached, go_on = threading.Event(), threading.Event()
 
@@ -473,13 +509,44 @@ def test_stop_means_stop(shelf: World) -> None:
 
     with_brain(shelf, slow)
     before = len(shelf.slack.seen_by("UANA"))
-    message = shelf.slack.say("UANA", "Add me to the greeters channel")
-    assert reached.wait(10)
-    shelf.slack.stop_agent("UANA", message.ts)
+    say_it = "Add me to the greeters channel"
+    if where == "thread":
+        ts = thread(shelf, "UANA")
+        shelf.slack.say("UANA", say_it, thread_ts=ts)
+        assert reached.wait(10)
+        shelf.slack.stop_agent("UANA", ts)
+    else:
+        shelf.slack.say("UANA", say_it)
+        assert reached.wait(10)
+        note = shelf.slack.seen_by("UANA")[-1]
+        shelf.slack.press("UANA", "stop_answer", message=note)
+        assert shelf.slack.seen_by("UANA")[-1].text == "Stopping…"
     go_on.set()
     shelf.settle()
     assert len(shelf.slack.seen_by("UANA")) == before
     assert "UANA" not in shelf.slack.members["CGREET"]
+
+
+def test_stop_after_something_was_done_still_says_so(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    reached, go_on = threading.Event(), threading.Event()
+
+    def slow(request: dict[str, Any]) -> dict[str, Any]:
+        if request["messages"][-1]["role"] == "tool":
+            reached.set()
+            go_on.wait(10)
+        return rules(request)
+
+    with_brain(shelf, slow)
+    shelf.slack.say("UANA", "Add me to the greeters channel")
+    assert reached.wait(10)
+    shelf.slack.press("UANA", "stop_answer", message=shelf.slack.seen_by("UANA")[-1])
+    go_on.set()
+    shelf.settle()
+    assert "UANA" in shelf.slack.members["CGREET"]
+    last = shelf.sherpa.store.recent_jobs(1)[0]
+    assert last["status"] == "done"
+    assert "join_channel" in shelf.slack.seen_by("UANA")[-1].text
 
 
 def test_text_from_a_website_cannot_give_orders(shelf: World) -> None:
@@ -505,6 +572,8 @@ def test_an_unreadable_tool_call_is_asked_again(shelf: World) -> None:
     assert len(shelf.sherpa.store.reminders("UANA")) == 1
     last = shelf.sherpa.store.recent_jobs(1)[0]
     assert (last["status"], last["tries"]) == ("done", 1)
+    asked_again = str(shelf.ai.requests[2:])
+    assert "nothing it was for has happened" in asked_again
 
 
 def test_what_ran_before_an_unreadable_call_isnt_run_again(shelf: World) -> None:

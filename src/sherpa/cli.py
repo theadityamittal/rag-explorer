@@ -344,7 +344,7 @@ def _terminal(folder: Path, model: Model) -> Any:
             key=f"message:DANA_A:{ts}",
             user_id="UANA",
             kind="message",
-            payload={"channel": "DANA", "ts": ts, "thread_ts": ts, "text": text},
+            payload={"channel": "DANA", "ts": ts, "thread_ts": "", "text": text},
         )
         while worker.run_next():
             pass

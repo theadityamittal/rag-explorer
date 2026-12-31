@@ -30,7 +30,7 @@ ASK = " Offer to pass the question to a coordinator, and send it with ask_coordi
 
 GOAL = "- Guide the volunteer through their onboarding plan, one step at a time.\n"
 
-IN_CHANNEL = """This message is in a channel, where others can read it. Answer only questions about the organization. For anything about a person's own onboarding, suggest they message you directly. If you don't know an answer, suggest they message you, where you can pass the question to a coordinator."""
+IN_CHANNEL = """This message is in a channel, where others can read it, and several people may write in the same thread. Answer only questions about the organization. For anything about a person's own onboarding, suggest they message you directly. If you don't know an answer, suggest they message you, where you can pass the question to a coordinator."""
 
 PRIVACY = """## Who sees what
 Coordinators can see each volunteer's name, role, progress, bookings, when they last wrote, and the questions you pass on, but not the rest of this conversation. Other volunteers see none of it. Never tell this volunteer anything about another one."""
@@ -41,7 +41,7 @@ As soon as you know their role, search the handbook for it, then call create_pla
 Then say in a sentence what the plan covers and start on the first step, looking up what it's about."""
 
 ONBOARDING = """## Working through the plan
-Help with the step in progress. Look up what it's about and explain it briefly. When the volunteer has done it or is ready to move on, call complete_step, then begin the next step in the same reply. For a wrap-up step, look up something they've learned and ask one question about it.
+Help with the step in progress. Look up what it's about and explain it briefly. When the volunteer has done it or is ready to move on, call complete_step, then begin the next step in the same reply. Once you've explained a step, an answer like "let's go", "next" or "got it" means they're ready, so don't hold them there or ask again. For a wrap-up step, look up something they've learned and ask one question about it.
 If they ask something else, answer that and leave the plan until they come back to it. If a role they switch to has requirements, like an age, tell them and check before you change the plan."""
 
 FINISHED = """## Finished
@@ -188,7 +188,7 @@ def first_look(turn: Turn, found: list[Passage]) -> str:
 CALL_AGAIN = """
 
 ## Your last tool call couldn't be read
-It wasn't run. If you still need it, call the tool again with its arguments as plain, valid JSON."""
+It wasn't run, so nothing it was for has happened. Before you write your reply, make that call again, with its arguments as plain, valid JSON."""
 
 NO_TOOLS = """
 

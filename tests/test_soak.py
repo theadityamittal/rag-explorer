@@ -51,6 +51,9 @@ SLACK_FAULTS = [
     ("chat.postMessage", "lost_answer"),
     ("chat.postMessage", "http_500"),
     ("chat.postMessage", "ratelimited"),
+    ("chat.update", "http_500"),
+    ("chat.delete", "http_500"),
+    ("chat.delete", "lost_answer"),
     ("chat.startStream", "http_500"),
     ("chat.appendStream", "internal_error"),
     ("chat.stopStream", "lost_answer"),
@@ -139,7 +142,6 @@ def _check(world: World, people: list[str], asked: list[Message]) -> None:
 
     # Every message got one answer: a reply, or the words that say it failed
     for message in asked:
-        thread = message.thread_ts or message.ts
         key = f"message:{message.channel}:{message.ts}"
         row = next(j for j in store.recent_jobs(100_000) if j["key"] == key)
         assert row["status"] in ("done", "failed"), dict(row)
@@ -159,7 +161,7 @@ def _check(world: World, people: list[str], asked: list[Message]) -> None:
             }
             found = [m for m in slack.messages if m.ts in live and m.text]
         assert len(found) == 1, (message, row["status"], row["error"], found)
-        assert found[0].thread_ts == thread
+        assert found[0].thread_ts == message.thread_ts
         assert (row["status"] == "failed") == (found[0].text == jobs.FAILED)
 
     # Nobody reads that something was done when it wasn't

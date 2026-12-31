@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from slack_sdk.errors import SlackRequestError
 
 from sherpa.models import PersonState
+from tests.simulator.ai import call, replies, say
 from tests.simulator.world import COORDINATOR
 
 if TYPE_CHECKING:
@@ -742,8 +743,102 @@ def test_the_daily_limit(shelf: World) -> None:
     assert "write again" not in shelf.ask("UANA", "Where can I park?").text
 
 
-def test_suggested_prompts_when_messages_open(shelf: World) -> None:
-    shelf.slack.join("UANA", "Ana")
+def test_a_direct_message_is_one_conversation(shelf: World) -> None:
+    """Answers come right below, unless someone writes in a thread themselves."""
+    shelf.onboard("UANA", "Ana")
+    slack = shelf.slack
+    assert not shelf.ask("UANA", "Where can I park?").thread_ts
+    shelf.ask("UANA", "Book me for orientation")  # sends a calendar file as well
+    shelf.ask("UANA", "Introduce me to the greeters")  # and a draft
+    assert not any(m.thread_ts for m in slack.seen_by("UANA"))
+    assert not slack.statuses  # setting one makes Slack open a thread
+
+    root = slack.seen_by("UANA")[0].ts
+    assert shelf.ask("UANA", "Where can I park?", thread_ts=root).thread_ts == root
+    slack.say("UANA", "<@USHERPA> where can I park?", channel="CGREET")
+    asked = slack.messages[-1].ts
     shelf.settle()
-    shelf.slack.open_home("UANA", tab="messages")
-    assert len(shelf.slack.prompts[shelf.slack.im("UANA")]) == 4
+    assert slack.in_channel("CGREET")[-1].thread_ts == asked
+
+
+def test_carrying_on_after_a_check_in_stays_in_the_conversation(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    for _ in range(14):
+        shelf.pass_time(hours=12)
+    nudge = next(m for m in shelf.slack.seen_by("UANA") if "check_in" in str(m.blocks))
+    shelf.slack.press("UANA", "check_in_continue", message=nudge)
+    shelf.settle()
+    assert not shelf.slack.seen_by("UANA")[-1].thread_ts
+
+
+# --- Memory --------------------------------------------------------------------
+
+
+def test_a_thread_in_a_channel_goes_on(shelf: World) -> None:
+    """It knows what was asked there before, by anyone, and nothing from elsewhere."""
+    shelf.onboard("UANA", "Ana")
+    shelf.join("UBEN", "Ben")
+    shelf.ask("UANA", "My zebra is called Zoe")
+    first = shelf.slack.say("UANA", "<@USHERPA> where can I park?", channel="CGREET")
+    shelf.settle()
+
+    def goes_on(user: str, channel: str, thread_ts: str) -> list[dict[str, Any]]:
+        text = "<@USHERPA> and on Sundays?"
+        shelf.slack.say(user, text, channel=channel, thread_ts=thread_ts)
+        shelf.settle()
+        asked = [
+            r["messages"]
+            for r in shelf.ai.requests
+            if "and on Sundays?" in r["messages"][-1]["content"]
+            and "You are Sherpa" in r["messages"][0]["content"]
+        ]
+        return asked[-1][1:]
+
+    messages = goes_on("UBEN", "CGREET", first.ts)
+    assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+    assert "where can I park?" in messages[0]["content"]
+    assert "library's lot" in messages[1]["content"]
+    assert "zebra" not in str(messages)
+    assert len(goes_on("UBEN", "CWARE", first.ts)) == 1  # another channel
+    assert len(goes_on("UANA", "CGREET", "")) == 1  # a new thread
+    assert "zebra" not in str(goes_on("UANA", "CGREET", first.ts))
+    assert "park" not in str(shelf.sherpa.store.recent_messages("UBEN"))
+
+
+def test_looking_back_finds_only_your_own_older_messages(shelf: World) -> None:
+    store = shelf.sherpa.store
+    for user, animal in (("UANA", "zebra"), ("UBEN", "lion")):
+        store.add_person(user)
+        store.add_message(user, "user", f"My {animal} likes the parking lot")
+        assert not store.has_older_messages(user)  # all of it is shown anyway
+        assert not store.search_messages(user, animal)
+        for i in range(30):
+            store.add_message(user, "user", f"Something else {i}")
+        assert store.has_older_messages(user)
+    assert [m.text for m in store.search_messages("UANA", "zebras park")] == [
+        "My zebra likes the parking lot"
+    ]
+    assert not store.search_messages("UANA", "lion")
+    assert not store.search_messages("UANA", 'the "*')
+    assert not store.search_messages("UANA", "Something 29")[0].text.endswith(" 29")
+
+
+def test_the_model_can_look_back(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+
+    def offered() -> set[str]:
+        return {t["function"]["name"] for t in shelf.ai.requests[-2].get("tools", [])}
+
+    shelf.ask("UANA", "My zebra is called Zoe")
+    for i in range(12):
+        shelf.ask("UANA", f"thanks {i}")
+    shelf.ai.brain = replies(
+        call(("look_back", {"query": "zebra name"})), say("It's called Zoe.")
+    )
+    assert "Zoe" in shelf.ask("UANA", "What did I call my zebra?").text
+    job = shelf.sherpa.store.recent_jobs(1)[0]["id"]
+    (action,) = shelf.sherpa.store.actions(job)
+    assert action.result and "Zoe" in str(action.result["messages"])
+    shelf.slack.say("UANA", "<@USHERPA> hello", channel="CGREET")
+    shelf.settle()
+    assert "look_back" not in offered()

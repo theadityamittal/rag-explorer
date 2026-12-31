@@ -5,12 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sherpa.slack.client import LiveReply, Slack, SlackUser
+from sherpa.slack.client import Slack, SlackUser
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from sherpa.models import Channel
+    from sherpa.slack.client import Reply
     from sherpa.store import Store
 
 
@@ -54,13 +55,11 @@ class OfflineSlack(Slack):
         self._show(f"{self._name(channel)}: {text}")
         return f"{1_800_000_000 + len(self.sent)}.000000"
 
-    def _is_posted(self, key: str, channel: str, thread_ts: str) -> bool:  # noqa: ARG002
-        return False
+    def _find(self, key: str, channel: str, thread_ts: str) -> str:  # noqa: ARG002
+        return ""
 
-    def reply(self, *, channel: str, thread_ts: str) -> LiveReply:
+    def reply(self, *, channel: str, thread_ts: str, key: str) -> Reply:  # noqa: ARG002
         return _OfflineReply(self, channel, thread_ts, self._show)
-
-    def set_status(self, *, channel: str, thread_ts: str, status: str) -> None: ...
 
     def send_file(
         self,
@@ -97,8 +96,6 @@ class OfflineSlack(Slack):
 
     def publish_home(self, user_id: str, view: dict[str, Any]) -> None: ...
 
-    def suggest_prompts(self, channel: str, prompts: list[dict[str, str]]) -> None: ...
-
     def _name(self, channel: str) -> str:
         """Who sees it: a person's direct messages, or a channel."""
         if channel in self._channels:
@@ -107,7 +104,7 @@ class OfflineSlack(Slack):
         return f"Sherpa to {user.name}" if user else "Sherpa"
 
 
-class _OfflineReply(LiveReply):
+class _OfflineReply:
     def __init__(
         self,
         slack: OfflineSlack,
@@ -119,6 +116,10 @@ class _OfflineReply(LiveReply):
         self._channel = channel
         self._thread_ts = thread_ts
         self._show = show
+
+    def start(self) -> None: ...
+
+    def close(self) -> None: ...
 
     def show_tool(self, call_id: str, label: str, worked: bool | None) -> None:  # noqa: ARG002
         if worked is not None:

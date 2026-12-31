@@ -9,7 +9,7 @@ When someone joins your Slack workspace, Sherpa says hello, asks which role they
 
 Each organization runs its own copy, on a computer that stays on, with an AI model on that same computer or a cloud service of its choice. There's no server to rent and nobody else holds your data.
 
-> **Status:** new, and not yet used by real volunteers. It's tested against a stand-in for Slack, described [below](#how-its-tested). Running it in a real workspace is the next step.
+> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
 
 See what a conversation looks like, with no keys and no Slack:
 
@@ -25,7 +25,8 @@ docker compose run --rm sherpa demo
 - Builds a plan of 5 to 8 steps for their role, ticks steps off, and changes the plan when they change their mind.
 - Answers questions and names the page each answer came from. If your handbook doesn't say, it says so and offers to ask a coordinator.
 - Adds them to a channel, books orientation and sends a calendar file, drafts an introduction they can post, and sets reminders.
-- Writes in their language.
+- Writes in their language, and remembers what the two of them talked about.
+- Answers questions in a channel too, when someone mentions it. It replies in a thread there, uses only the handbook, and knows what was asked in that thread before.
 
 **For a coordinator**
 - Setup is one form in Slack. Sherpa reads your website and any PDF you send it.
@@ -107,7 +108,7 @@ Sherpa needs a model that can use tools and that admits when it doesn't know. Th
 
 `sherpa check` tries your model on two easy questions and tells you if it's wrong or too slow, so you find out before your volunteers do. If your computer isn't up to it, use a cloud key. Gemini and OpenAI are built in, and so is any service with an OpenAI-style address. [`.env.example`](.env.example) has the lines for each.
 
-For the full test, 48 short situations at a made-up food shelf:
+For the full test, 51 short situations at a made-up food shelf:
 
 ```bash
 docker compose run --rm sherpa eval
@@ -131,7 +132,7 @@ Set `BACKUP_AI_PROVIDER` and its key, and Sherpa can ask a second model when the
 
 ### What happens to people's messages
 
-What people write to Sherpa is kept on your computer for 90 days. Their name, role, plan, bookings and the few facts it noted stay until they ask to be deleted. With Ollama the AI runs there too, so apart from Slack nobody else sees them. With a cloud service they're sent to that company, so read its terms on how it uses them. Free plans often allow training on what you send. Coordinators see a volunteer's role, progress, bookings, when they last wrote and the questions passed on, but not the conversation. Anyone can write "delete my data" to Sherpa.
+What people write to Sherpa, and what they ask it in channels, is kept on your computer for 90 days. Their name, role, plan, bookings and the few facts it noted stay until they ask to be deleted. With Ollama the AI runs there too, so apart from Slack nobody else sees them. With a cloud service they're sent to that company, so read its terms on how it uses them. Free plans often allow training on what you send. Coordinators see a volunteer's role, progress, bookings, when they last wrote and the questions passed on, but not the conversation. Anyone can write "delete my data" to Sherpa.
 
 ## How it works
 

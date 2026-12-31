@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
 
 import httpx
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _EVENT = "sherpa_message"  # marks a message so a retry can find it
+_NOTE = "working:"  # the start of the key of a note that says it's working
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class Slack:
         before = self._store.begin_post(key=key, channel_id=channel)
         if before == "sent":
             return
-        if before == "sending" and self._is_posted(key, channel, thread_ts):
+        if before == "sending" and self._find(key, channel, thread_ts):
             self._store.finish_post(key)
             return
         try:
@@ -96,7 +97,8 @@ class Slack:
             raise
         self._store.finish_post(key)
 
-    def _is_posted(self, key: str, channel: str, thread_ts: str) -> bool:
+    def _find(self, key: str, channel: str, thread_ts: str) -> str:
+        """The timestamp of a message Sherpa posted with this key, if it's there."""
         if thread_ts:
             found = self._web.conversations_replies(
                 channel=channel, ts=thread_ts, limit=200, include_all_metadata=True
@@ -105,14 +107,69 @@ class Slack:
             found = self._web.conversations_history(
                 channel=channel, limit=50, include_all_metadata=True
             )
-        return any(
-            m.get("metadata", {}).get("event_payload", {}).get("key") == key
-            for m in found["messages"]
+        for m in found["messages"]:
+            if m.get("metadata", {}).get("event_payload", {}).get("key") == key:
+                return str(m["ts"])
+        return ""
+
+    def reply(self, *, channel: str, thread_ts: str, key: str) -> Reply:
+        """An answer that can show what's being worked on first.
+
+        Slack's own way of showing that only works in a thread.
+        """
+        if thread_ts:
+            return LiveReply(self, self._web, self._store, channel, thread_ts)
+        return DirectReply(self, channel, key)
+
+    # --- The note that says an answer is on its way ----------------------------
+
+    def show_working(self, *, key: str, channel: str) -> str:
+        """Post the note, or find the one that a try cut short left behind."""
+        note = _note_key(key)
+        if self._store.begin_post(key=note, channel_id=channel) != "new" and (
+            ts := self._find(note, channel, "")
+        ):
+            return ts
+        try:
+            return self.post(
+                channel=channel,
+                text=views.WORKING,
+                blocks=views.working(views.WORKING, key),
+                key=note,
+            )
+        except SlackApiError:
+            self._store.forget_post(note)
+            raise
+
+    def change_working(
+        self, *, key: str, channel: str, ts: str, text: str, can_stop: bool = True
+    ) -> None:
+        self._web.chat_update(
+            channel=channel,
+            ts=ts,
+            text=text,
+            blocks=views.working(text, key if can_stop else ""),
+            metadata=_mark(_note_key(key)),
         )
 
-    def reply(self, *, channel: str, thread_ts: str) -> LiveReply:
-        """A reply in a thread that can show what's being worked on first."""
-        return LiveReply(self, self._web, self._store, channel, thread_ts)
+    def clear_working(self, *, key: str, channel: str, ts: str = "") -> None:
+        """Take the note away. If Slack can't now, it's tried again later."""
+        note = _note_key(key)
+        if not self._store.is_posting(note):
+            return
+        try:
+            if ts := ts or self._find(note, channel, ""):
+                self._web.chat_delete(channel=channel, ts=ts)
+        except (SlackClientError, OSError) as e:
+            if not _is_gone(e):
+                logger.info("Couldn't take the working note away yet: %s", e)
+                return
+        self._store.forget_post(note)
+
+    def clear_old_notes(self) -> None:
+        """Take away what a crash or a hiccup at Slack left on someone's screen."""
+        for note, channel in self._store.notes_left_behind(_NOTE):
+            self.clear_working(key=note.removeprefix(_NOTE), channel=channel)
 
     def set_status(self, *, channel: str, thread_ts: str, status: str) -> None:
         """Show or clear "is working". Cosmetic, so a failure is only noted."""
@@ -208,14 +265,6 @@ class Slack:
     def publish_home(self, user_id: str, view: dict[str, Any]) -> None:
         self._web.views_publish(user_id=user_id, view=view)
 
-    def suggest_prompts(self, channel: str, prompts: list[dict[str, str]]) -> None:
-        try:
-            self._web.assistant_threads_setSuggestedPrompts(
-                channel_id=channel, prompts=prompts
-            )
-        except (SlackClientError, OSError) as e:
-            logger.info("Could not set the suggested prompts: %s", e)
-
     def download(self, address: str, *, max_bytes: int) -> bytes:
         """Fetch a file someone sent. The token only ever goes to Slack's own address."""
         host = urlparse(address).hostname or ""
@@ -232,8 +281,64 @@ class Slack:
         return bytes(data)
 
 
+class Reply(Protocol):
+    """An answer to one message, from the first sign of life to the last word."""
+
+    def start(self) -> None: ...
+
+    def show_tool(self, call_id: str, label: str, worked: bool | None) -> None:
+        """None while it runs, then whether it worked."""
+
+    def finish(self, *, key: str, text: str, blocks: list[dict[str, Any]]) -> None:
+        """Send the answer, once."""
+
+    def close(self) -> None:
+        """Whatever happened, stop saying that it's working."""
+
+
+class DirectReply:
+    """In a direct message: a note while it works, then an ordinary message.
+
+    The note is only there to look at. Any trouble with it is noted, and the answer
+    goes out all the same.
+    """
+
+    def __init__(self, slack: Slack, channel: str, key: str) -> None:
+        self._slack = slack
+        self._channel = channel
+        self._key = key
+        self._ts = ""
+
+    def start(self) -> None:
+        try:
+            self._ts = self._slack.show_working(key=self._key, channel=self._channel)
+        except (SlackClientError, OSError) as e:
+            logger.info("Couldn't show that it's working: %s", e)
+
+    def show_tool(self, call_id: str, label: str, worked: bool | None) -> None:  # noqa: ARG002
+        if not self._ts or worked is not None:
+            return
+        try:
+            self._slack.change_working(
+                key=self._key, channel=self._channel, ts=self._ts, text=f"{label}…"
+            )
+        except (SlackClientError, OSError) as e:
+            logger.info("Couldn't show progress: %s", e)
+
+    def finish(self, *, key: str, text: str, blocks: list[dict[str, Any]]) -> None:
+        self._slack.post_once(
+            key=key,
+            channel=self._channel,
+            text=text,
+            blocks=[*views.markdown(text), *blocks],
+        )
+
+    def close(self) -> None:
+        self._slack.clear_working(key=self._key, channel=self._channel, ts=self._ts)
+
+
 class LiveReply:
-    """Shows each tool as it runs, then the answer in the same message.
+    """In a thread: each tool as it runs, then the answer in the same message.
 
     Slack may not offer this everywhere, so any trouble with it falls back to an
     ordinary message.
@@ -250,8 +355,17 @@ class LiveReply:
         self._stream: ChatStream | None = None
         self._is_usable = True
 
+    def start(self) -> None:
+        self._slack.set_status(
+            channel=self._channel, thread_ts=self._thread_ts, status="processing"
+        )
+
+    def close(self) -> None:
+        self._slack.set_status(
+            channel=self._channel, thread_ts=self._thread_ts, status="active"
+        )
+
     def show_tool(self, call_id: str, label: str, worked: bool | None) -> None:
-        """None while it runs, then whether it worked."""
         status = {None: "in_progress", True: "complete", False: "error"}[worked]
         chunk = {"type": "task_update", "id": call_id, "title": label, "status": status}
         if not self._is_usable:
@@ -267,7 +381,6 @@ class LiveReply:
             self._is_usable = False
 
     def finish(self, *, key: str, text: str, blocks: list[dict[str, Any]]) -> None:
-        """Send the answer, once."""
         if self._stream is not None and self._is_usable:
             before = self._store.begin_post(key=key, channel_id=self._channel)
             if before == "new" and self._finish_live(text, blocks, key):
@@ -302,6 +415,17 @@ class LiveReply:
 
 def _mark(key: str) -> dict[str, Any]:
     return {"event_type": _EVENT, "event_payload": {"key": key}}
+
+
+def _note_key(key: str) -> str:
+    return f"{_NOTE}{key}"
+
+
+def _is_gone(error: Exception) -> bool:
+    return (
+        isinstance(error, SlackApiError)
+        and error.response.get("error") == "message_not_found"
+    )
 
 
 def _after(ts: str | None, other: str) -> bool:

@@ -32,7 +32,9 @@ def test_from_setup_to_finished_plan(world: World) -> None:
     answer = world.ask("UANA", "Where can I park my car?")
     assert "library's lot" in answer.text
     assert f"[Visit us]({world.website.url}/visit)" in answer.text
-    assert [t["status"] for t in answer.tasks] == ["in_progress", "complete"]
+    channel = slack.im("UANA")
+    assert (channel, "Looking through the handbook…") in slack.notes
+    assert all(not m.thread_ts for m in slack.seen_by("UANA"))  # one conversation
 
     world.ask("UANA", "Add me to the greeters channel")
     assert "UANA" in slack.members["CGREET"]

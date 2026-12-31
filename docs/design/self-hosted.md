@@ -45,7 +45,8 @@ flowchart LR
 | `actions` | each tool call that ran, with its result | belongs to an inbox row |
 | `people` | name, time zone, state, last heard from | one per Slack user |
 | `steps` | the plan | at most one step in progress, set in code; joining the channel and booking orientation tick their own |
-| `messages` | the conversation | kept 90 days |
+| `messages` | the direct conversation | kept 90 days; the model sees the last 20 and can search the rest, one person's only |
+| `thread_messages` | what was asked and answered in channels | kept 90 days, and used only in the same thread |
 | `sources`, `passages` | what Sherpa has read | a source is replaced in one transaction |
 | `questions` | passed to a coordinator, answered or not | one answer each, first one wins |
 | `slots`, `bookings` | orientation times | one booking per person, capacity checked in the insert |
@@ -76,6 +77,7 @@ Who may do what:
 
 | Failure | What people see | How |
 |---|---|---|
+| Someone writes in a direct message | an ordinary message back, after a note with a Stop button | Slack's live replies and its own Stop button only work in threads. There, and in channels, Sherpa uses them. The note's key is saved, so one left by a crash is taken away |
 | Slack sends an event twice | one answer | unique key in the inbox |
 | Crash or error mid-message | a late answer, no repeated action | if a tool that changes something has run, the retry writes its answer from the saved results and calls no more tools; if the reply was written, it only sends it |
 | Three failures | "something went wrong, please send it again" | row marked failed, listed in the weekly summary |
@@ -113,7 +115,7 @@ Everything but the last two runs in CI, against stand-ins for Slack, the website
 2. Faults: lost and repeated events, dropped connections, failing services, the process killed mid-message.
 3. Random weeks in made-up workspaces, with faults mixed in.
 4. The [evals](../models.md), on real models.
-5. The whole journey in a real Slack workspace. **Not done yet.**
+5. The whole journey in a real Slack workspace. **Begun:** setup, a PDF handbook, a greeting and a plan worked on December 31, 2026. Booking, channels, reminders and questions to a coordinator haven't been tried there.
 
 The AWS code was removed. It stays in Git history, and nothing was moved over, because no workspace used it. If a stack was ever deployed, `sam delete` removes it.
 

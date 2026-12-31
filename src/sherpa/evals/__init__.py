@@ -229,6 +229,18 @@ def _set_the_scene(store: Store, user_id: str, before: dict[str, Any]) -> None:
         store.save_source(
             kind="pdf", name="extra", title="Extra notes", passages=[(extra, 1)]
         )
+    if long_ago := before.get("long_ago"):  # so far back that the model isn't shown it
+        since = [["user", "Thanks!"], ["assistant", "Any time!"]] * 12
+        for role, text in [*long_ago, *since]:
+            store.add_message(user_id, role, text)
+    for role, text in before.get("thread", []):
+        store.add_thread_message(
+            channel_id=f"D{user_id[1:]}",
+            thread_ts="",
+            user_id=user_id,
+            role=role,
+            text=text,
+        )
     for role, text in before.get("conversation", []):
         store.add_message(user_id, role, text)
 

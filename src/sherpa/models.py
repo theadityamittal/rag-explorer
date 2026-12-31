@@ -131,6 +131,15 @@ class Introduction:
 
 
 @dataclass(frozen=True)
+class Said:
+    """One message from a conversation."""
+
+    role: str  # user or assistant
+    text: str
+    at: datetime
+
+
+@dataclass(frozen=True)
 class Passage:
     """A piece of something Sherpa has read, found by a search."""
 
