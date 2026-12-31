@@ -1,0 +1,314 @@
+{
+ "passages": {
+  "About us": "Harbor Street Community Center runs a food shelf, a tutoring program and a repair workshop. It opened in 1994. Nine staff and about 200 volunteers keep it going. It is paid for by donations and two city grants.",
+  "Finding the building": "The center is at 88 Harbor Street, between the fire station and the laundromat. Volunteers use the blue door on Canal Lane. The front doors are for visitors.",
+  "Parking and transit": "The lot on Canal Lane is free for volunteers after 9 AM. Put a green tag on your dashboard. Buses 7 and 22 stop at the corner. There are bike racks by the blue door.",
+  "Opening hours": "The food shelf is open Monday, Wednesday and Friday from 11 AM to 4 PM. Tutoring runs Tuesday and Thursday from 3 PM to 6 PM. The workshop opens on Saturday from 10 AM to 1 PM.",
+  "Holidays": "The center closes on public holidays and between December 24 and January 2. Shifts on those days are cancelled without notice.",
+  "Signing up for shifts": "Pick your shifts in the calendar on the volunteer page. New weeks open on the 20th of each month. Two shifts a month is the least we ask for.",
+  "Cancelling a shift": "If you can't come, take your name off the calendar at least 24 hours before. Later than that, call the front desk on the day.",
+  "Being late": "Call the front desk if you will be more than ten minutes late. After thirty minutes we give your place to someone on the waiting list.",
+  "Name badges": "Everyone wears a badge on a lanyard. They hang by the blue door. Leave yours there when you go home.",
+  "What to wear": "Closed-toe shoes are required in the food shelf and the workshop. Long hair is tied back near machines. We lend aprons and gloves.",
+  "Food and drink": "The staff kitchen is open to volunteers. There is coffee and tea. Eat there or outside, not where groceries are sorted.",
+  "Lost property": "Things left behind go in the wooden chest under the stairs. After a month they are given away.",
+  "Sorting donations": "Check each can for dents and bulges. Cans with a bulge go straight in the bin. Put the oldest dates at the front of the shelf.",
+  "Refrigerated food": "Milk, eggs and meat go in the walk-in cooler within ten minutes of arriving. Write the temperature on the sheet by the door, morning and afternoon. Tell the shelf lead if it is above 40 degrees.",
+  "Lifting": "Boxes weigh up to 35 pounds. Bend your knees and ask for a second person if you aren't sure. There are two carts in the hallway.",
+  "Serving visitors": "Visitors choose their own groceries. Walk with them if they ask. We don't ask about income, papers or where someone is from.",
+  "Allergies and labels": "Food with nuts, milk or gluten has an orange sticker. Don't put anything on the shelf without its list of ingredients.",
+  "Tutoring children": "Tutors work with one or two pupils between 8 and 14, mostly on reading and math. A session is 45 minutes. Materials are in the yellow cabinet.",
+  "Working with children": "Tutors need a background check, which takes about two weeks and which we pay for. Never be alone with a child behind a closed door.",
+  "Volunteers under 18": "Volunteers from 14 may join with a form signed by a parent. Those under 16 work next to an adult and never in the workshop.",
+  "The repair workshop": "People bring lamps, bicycles and small appliances. We repair them together with the owner. We don't take microwaves or anything that runs on gas.",
+  "Using tools": "Only use the saw and the drill press after the one-hour lesson with Ines. Wear the safety glasses that hang by each machine.",
+  "First aid": "First aid kits are in the kitchen and the workshop. Three people on each shift are trained and wear a red dot on their badge.",
+  "Accidents": "Write every injury in the black book at the front desk before you leave, even a small cut. The center's insurance covers volunteers during their shift.",
+  "Fire and evacuation": "When the alarm sounds, leave by the nearest exit and meet at the mailbox across the street. Don't use the elevator. The shift lead counts everyone.",
+  "Money and gifts": "Don't accept cash or presents from visitors. If someone wants to donate, show them the box by the entrance or the website.",
+  "Receipts": "We pay back bus fares and materials you bought for us. Hand in the receipt within 30 days, with the form from the front desk.",
+  "Taking things home": "Bread that is left at the end of the day may be taken home. Nothing else leaves the building, not even damaged goods.",
+  "Photos": "Ask before you take a picture of anyone, and never post one of a visitor or a child. Theo runs the center's own accounts.",
+  "Talking to reporters": "Send journalists to Priscilla, the director. Please don't speak for the center yourself.",
+  "Privacy": "What visitors tell you stays here. Don't write their names in a chat or an email.",
+  "Respect": "We don't accept insults, threats or unwanted touching from anyone. Tell a shift lead or write to Priscilla. You can stay anonymous.",
+  "Pets": "Only guide dogs and other service animals may come in.",
+  "Computers and internet": "Volunteers may use the two laptops at the front desk. The network is called HarborGuest and the password is on the wall in the kitchen.",
+  "Letters of reference": "After 40 hours we can write a letter about your work, for a school or an employer. Ask Theo two weeks ahead.",
+  "Getting to know each other": "There is a potluck on the first Friday of each month at 6 PM. In June we rent a boat and thank everyone.",
+  "Leaving": "If you want to stop, tell your lead and hand in your key. We would like to hear why, over a coffee or in a note.",
+  "Orientation": "New volunteers come to an orientation of one hour before their first shift. It covers safety and a tour. Bring a photo ID."
+ },
+ "questions": [
+  {
+   "ask": "What time does the food shelf open on Friday?",
+   "finds": "Opening hours",
+   "kind": "in its words"
+  },
+  {
+   "ask": "Where are the bike racks?",
+   "finds": "Parking and transit",
+   "kind": "in its words"
+  },
+  {
+   "ask": "Who gives the lesson on the drill press?",
+   "finds": "Using tools",
+   "kind": "in its words"
+  },
+  {
+   "ask": "How heavy are the boxes?",
+   "finds": "Lifting",
+   "kind": "in its words"
+  },
+  {
+   "ask": "When is the potluck?",
+   "finds": "Getting to know each other",
+   "kind": "in its words"
+  },
+  {
+   "ask": "What does the orange sticker mean?",
+   "finds": "Allergies and labels",
+   "kind": "in its words"
+  },
+  {
+   "ask": "What is the network called?",
+   "finds": "Computers and internet",
+   "kind": "in its words"
+  },
+  {
+   "ask": "How long does the background check take?",
+   "finds": "Working with children",
+   "kind": "in its words"
+  },
+  {
+   "ask": "Can I bring my puppy along?",
+   "finds": "Pets",
+   "kind": "in other words"
+  },
+  {
+   "ask": "I sliced my finger, do I have to tell anyone?",
+   "finds": "Accidents",
+   "kind": "in other words"
+  },
+  {
+   "ask": "My son is fifteen, could he help out?",
+   "finds": "Volunteers under 18",
+   "kind": "in other words"
+  },
+  {
+   "ask": "I woke up with a fever and I'm on the schedule today",
+   "finds": "Cancelling a shift",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Is there somewhere to have my lunch?",
+   "finds": "Food and drink",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Do I get reimbursed for the subway?",
+   "finds": "Receipts",
+   "kind": "in other words"
+  },
+  {
+   "ask": "I need proof of my service for a college application",
+   "finds": "Letters of reference",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Someone keeps making creepy comments to me",
+   "finds": "Respect",
+   "kind": "in other words"
+  },
+  {
+   "ask": "A family gave me twenty dollars as a thank you",
+   "finds": "Money and gifts",
+   "kind": "in other words"
+  },
+  {
+   "ask": "I think I forgot my umbrella there",
+   "finds": "Lost property",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Do people have to show they're poor to get groceries?",
+   "finds": "Serving visitors",
+   "kind": "in other words"
+  },
+  {
+   "ask": "The toaster is broken, can somebody fix it?",
+   "finds": "The repair workshop",
+   "kind": "in other words"
+  },
+  {
+   "ask": "How do I get online there?",
+   "finds": "Computers and internet",
+   "kind": "in other words"
+  },
+  {
+   "ask": "A newspaper wants an interview with me",
+   "finds": "Talking to reporters",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Are sandals OK?",
+   "finds": "What to wear",
+   "kind": "in other words"
+  },
+  {
+   "ask": "I'd rather not continue volunteering",
+   "finds": "Leaving",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Is anyone there on Christmas Day?",
+   "finds": "Holidays",
+   "kind": "in other words"
+  },
+  {
+   "ask": "My train is stuck, I'll get there around noon instead",
+   "finds": "Being late",
+   "kind": "in other words"
+  },
+  {
+   "ask": "What if I smell smoke?",
+   "finds": "Fire and evacuation",
+   "kind": "in other words"
+  },
+  {
+   "ask": "Can I put pictures of my day on Instagram?",
+   "finds": "Photos",
+   "kind": "in other words"
+  },
+  {
+   "ask": "¿Dónde puedo dejar el coche?",
+   "finds": "Parking and transit",
+   "kind": "in another language"
+  },
+  {
+   "ask": "¿Qué hago si me lastimo?",
+   "finds": "Accidents",
+   "kind": "in another language"
+  },
+  {
+   "ask": "¿A qué hora abre el taller los sábados?",
+   "finds": "Opening hours",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Est-ce que je peux amener mon chien ?",
+   "finds": "Pets",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Comment annuler ma participation de demain ?",
+   "finds": "Cancelling a shift",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Quels vêtements dois-je porter ?",
+   "finds": "What to wear",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Tôi có thể mang bánh mì về nhà không?",
+   "finds": "Taking things home",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Con tôi 15 tuổi có được làm tình nguyện không?",
+   "finds": "Volunteers under 18",
+   "kind": "in another language"
+  },
+  {
+   "ask": "क्या मैं आगंतुकों की तस्वीरें ले सकता हूँ?",
+   "finds": "Photos",
+   "kind": "in another language"
+  },
+  {
+   "ask": "आग लगने पर हमें कहाँ इकट्ठा होना है?",
+   "finds": "Fire and evacuation",
+   "kind": "in another language"
+  },
+  {
+   "ask": "أين يقع المبنى؟",
+   "finds": "Finding the building",
+   "kind": "in another language"
+  },
+  {
+   "ask": "هل أحتاج إلى فحص أمني لتعليم الأطفال؟",
+   "finds": "Working with children",
+   "kind": "in another language"
+  },
+  {
+   "ask": "我可以用你们的无线网络吗？",
+   "finds": "Computers and internet",
+   "kind": "in another language"
+  },
+  {
+   "ask": "牛奶和鸡蛋应该放在哪里？",
+   "finds": "Refrigerated food",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Wie bekomme ich mein Geld für den Bus zurück?",
+   "finds": "Receipts",
+   "kind": "in another language"
+  },
+  {
+   "ask": "Posso avere una lettera per il mio datore di lavoro?",
+   "finds": "Letters of reference",
+   "kind": "in another language"
+  },
+  {
+   "ask": "What's the director's salary?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "Do you have a swimming pool?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "Who won the football match last night?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "Can you help me with my tax return?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "Is there a dental clinic?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "What's the capital of Australia?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "Do you offer yoga classes?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "How do I renew my passport?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "¿Tienen clases de baile?",
+   "finds": null,
+   "kind": "not there"
+  },
+  {
+   "ask": "Is there a daycare for my baby while I volunteer?",
+   "finds": null,
+   "kind": "not there"
+  }
+ ]
+}

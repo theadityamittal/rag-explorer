@@ -1,34 +1,99 @@
-name: 'CI'
+name: CI
 
 on:
   push:
-    branches: ['*']
+    branches: ['**']
   pull_request:
-    branches: ['*']
-    types: [opened, synchronize, reopened]
 
 permissions:
-  id-token: write
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  unit-tests:
-    uses: ./.github/workflows/ci-unit.yml
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      chroma:
+        image: chromadb/chroma:1.5.9
+        ports: ['8000:8000']
+      qdrant:
+        image: qdrant/qdrant:v1.21.0
+        ports: ['6333:6333']
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      TEST_CHROMA_URL: http://localhost:8000
+      TEST_QDRANT_URL: http://localhost:6333
+      TEST_POSTGRES_URL: postgresql://postgres:test@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: ruff format --check src tests
+      - run: mypy src
+      - run: pytest --ignore=tests/test_soak.py --cov --cov-report=term --cov-fail-under=90
+      - name: The demo plays with no keys
+        run: sherpa demo
 
-  integration-tests:
-    uses: ./.github/workflows/ci-integration.yml
+  random-weeks:
+    name: A month in made-up workspaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [0, 10, 20, 30, 40, 50]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: pytest tests/test_soak.py
+        env:
+          SOAK_FIRST: ${{ matrix.first }}
+          SOAK_SEEDS: 10
+          SOAK_DAYS: 30
 
-  lint-build:
-    uses: ./.github/workflows/ci-check.yml
+  litellm:
+    name: The optional LiteLLM extra
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --require-hashes -r requirements/litellm.txt
+      - run: pip install --no-deps -e . && pip install pytest
+      - run: pytest tests/test_ai.py -rs
 
-  deploy:
-    needs: [unit-tests, integration-tests, lint-build]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: ./.github/workflows/deploy.yml
-    secrets: inherit
-
-  e2e-tests:
-    needs: [deploy]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: ./.github/workflows/ci-e2e.yml
-    secrets: inherit
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build
+        env:
+          SLACK_BOT_TOKEN: ''
+      - name: The image runs, and can write to its data folder
+        run: |
+          touch .env
+          docker compose run --rm sherpa demo
+          docker compose run --rm sherpa link
+          docker compose run --rm sherpa check | tee /dev/stderr | grep "Data folder /data: ready"

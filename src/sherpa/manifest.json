@@ -1,0 +1,55 @@
+{
+  "display_information": {
+    "name": "Sherpa",
+    "description": "Walks new volunteers through onboarding",
+    "background_color": "#1f4d3a"
+  },
+  "features": {
+    "agent_view": {
+      "agent_description": "Sherpa gives each new volunteer an onboarding plan, answers questions from your handbook, and books orientation.",
+      "suggested_prompts": [
+        { "title": "What's next for me?", "message": "What's my next onboarding step?" },
+        { "title": "Book orientation", "message": "When can I come to orientation?" }
+      ]
+    },
+    "app_home": {
+      "home_tab_enabled": true,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": { "display_name": "Sherpa", "always_online": true }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "assistant:write",
+        "channels:join",
+        "channels:read",
+        "channels:write.invites",
+        "chat:write",
+        "files:read",
+        "files:write",
+        "im:history",
+        "im:read",
+        "im:write",
+        "users:read"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": [
+        "agent_session_stopped",
+        "app_home_opened",
+        "app_mention",
+        "message.im",
+        "team_join"
+      ]
+    },
+    "interactivity": { "is_enabled": true },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": true,
+    "token_rotation_enabled": false
+  }
+}
