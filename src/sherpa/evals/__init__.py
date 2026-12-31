@@ -223,7 +223,10 @@ def run_evals(
         print("No case has that in its name.")
         return 1
     with ThreadPoolExecutor(max_workers=parallel) as pool:
-        results = list(pool.map(lambda c: run_case(model, c), cases))
+        results = []
+        for result in pool.map(lambda c: run_case(model, c), cases):
+            results.append(result)
+            print("." if result.passed else "x", end="", flush=True)
 
     kinds: dict[str, list[Result]] = defaultdict(list)
     for result in results:

@@ -11,11 +11,13 @@ from sherpa.agent.loop import StoppedError
 
 if TYPE_CHECKING:
     from sherpa.jobs import Jobs
+    from sherpa.models import Job
     from sherpa.store import Store
 
 logger = logging.getLogger(__name__)
 
 MAX_TRIES = 3
+MAX_STARTS = 10  # counts the times the program died in the middle too
 FIRST_WAIT = timedelta(seconds=10)
 
 
@@ -62,11 +64,23 @@ class Worker:
                 self._wake.clear()
         self._store.close()
 
+    def _give_up(self, job: Job, error: str) -> None:
+        """Tell the person first. The other way around, a crash in between would leave
+        them waiting for an answer that never comes."""
+        try:
+            self._jobs.after_failure(job)
+        except Exception:
+            logger.exception("Couldn't tell them about the failure either")
+        self._store.finish_job(job.id, "failed", error)
+
     def run_next(self) -> bool:
         """Do one job. False means there was nothing to do."""
         job = self._store.claim_job()
         if job is None:
             return False
+        if job.tries > MAX_STARTS:  # it brings the whole program down every time
+            self._give_up(job, "Sherpa stopped while working on this, again and again")
+            return True
         try:
             self._jobs.run(job)
         except StoppedError:
@@ -77,11 +91,7 @@ class Worker:
             if job.tries < MAX_TRIES:
                 self._store.retry_job(job.id, after=FIRST_WAIT * job.tries, error=error)
                 return True
-            self._store.finish_job(job.id, "failed", error)
-            try:
-                self._jobs.after_failure(job)
-            except Exception:
-                logger.exception("Couldn't tell them about the failure either")
+            self._give_up(job, error)
         else:
             self._store.finish_job(job.id)
         return True

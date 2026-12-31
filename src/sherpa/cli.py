@@ -81,6 +81,8 @@ def main(arguments: list[str] | None = None) -> int:
                 only=options.only,
                 out=options.out,
                 repeat=options.repeat,
+                # One computer runs one at a time, and remembers the part they share
+                parallel=1 if settings.ai_provider == "ollama" else 4,
             )
     return run(settings)
 

@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from sherpa import jobs
+from sherpa.store import Store
+from sherpa.worker import MAX_STARTS
 from tests.simulator.ai import call, rules, say
 from tests.simulator.world import COORDINATOR
 
@@ -157,6 +159,24 @@ def test_an_ai_service_that_stays_down(shelf: World) -> None:
     shelf.pass_time(minutes=1)
     summary = shelf.slack.seen_by(COORDINATOR)[-1].text
     assert "couldn't answer because of an error: 1" in summary
+
+
+def test_a_message_that_always_brings_it_down_is_given_up(
+    shelf: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.sherpa.stop()
+    store = Store(shelf.settings.database_path, now=shelf.clock)
+    shelf.slack.say("UANA", PARKING, deliver=False)
+    shelf.sherpa = shelf.build()
+    monkeypatch.setattr(shelf.sherpa.worker, "start", lambda: None)
+    shelf.sherpa.start()  # the message is in the inbox, nobody works on it yet
+    for _ in range(MAX_STARTS):
+        assert store.claim_job()
+        store.recover_jobs()  # as after a crash
+    store.close()
+    shelf.restart()
+    assert shelf.slack.seen_by("UANA")[-1].text == jobs.FAILED
 
 
 def with_brain(world: World, brain: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
