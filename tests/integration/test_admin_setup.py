@@ -64,7 +64,7 @@ class TestSlackOAuthCreatesSetupRecord:
     """Test that the Slack OAuth callback handler creates the initial SETUP record."""
 
     def test_oauth_callback_creates_setup_state_record(self):
-        """Successful Slack OAuth should call save_setup_state with step='welcome'."""
+        """Successful Slack OAuth should call save_setup_state with step='awaiting_url'."""
         from slack import oauth as slack_oauth
 
         token_response = {
@@ -113,7 +113,7 @@ class TestSlackOAuthCreatesSetupRecord:
         mock_store.save_setup_state.assert_called_once()
         call_kwargs = mock_store.save_setup_state.call_args.kwargs
         setup_state = call_kwargs["setup_state"]
-        assert setup_state.step == "welcome"
+        assert setup_state.step == "awaiting_url"
         assert setup_state.workspace_id == "W_NEW"
         assert setup_state.admin_user_id == "U_ADMIN"
 
@@ -562,7 +562,7 @@ class TestAdminSetupConfirmationStep:
         mock_sqs.send_message.assert_called_once()
         sqs_body = mock_sqs.send_message.call_args.kwargs["MessageBody"]
         payload = json.loads(sqs_body)
-        assert payload["type"] == "onboard_user"
+        assert payload["event_type"] == "team_join"
         assert payload["user_id"] == "U_PENDING"
 
 

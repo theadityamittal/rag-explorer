@@ -105,7 +105,7 @@ def _save_workspace_config(token_response: dict[str, Any]) -> None:
     store.save_setup_state(
         setup_state=SetupState(
             workspace_id=workspace_id,
-            step="welcome",
+            step="awaiting_url",  # the DM below already asks for the website
             admin_user_id=admin_user_id,
         )
     )

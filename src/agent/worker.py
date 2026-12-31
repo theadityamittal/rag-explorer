@@ -152,6 +152,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                             setup_state=setup_state,
                             slack_client=slack_client,
                             workspace_id=workspace_id,
+                            lambda_context=context,
                         )
                     else:
                         logger.debug(
@@ -272,6 +273,7 @@ def _call_process_setup_message(
     setup_state: Any,
     slack_client: Any,
     workspace_id: str,
+    lambda_context: Any = None,
 ) -> None:
     """Build minimal SetupDependencies and delegate to process_setup_message."""
     from admin.setup import SetupDependencies, process_setup_message
@@ -290,8 +292,9 @@ def _call_process_setup_message(
         sqs_queue_url=sqs_queue_url,
         google_client_id=google_client_id,
         google_oauth_redirect_uri=google_oauth_redirect_uri,
-        lambda_context=None,
+        lambda_context=lambda_context,
         sqs_client=boto3.client("sqs") if sqs_queue_url else None,
+        rag_pipeline=_build_rag_pipeline(secrets),
     )
 
     logger.debug(
@@ -305,6 +308,27 @@ def _call_process_setup_message(
         action_id=action_id,
         setup_state=setup_state,
         deps=deps,
+    )
+
+
+def _build_rag_pipeline(secrets: dict[str, str]) -> Any:
+    """The website index: written during setup, read by the search_kb tool."""
+    from config.settings import get_settings
+    from rag.pipeline import RAGPipeline
+    from rag.storage import S3Storage
+    from rag.vectorstore import PineconeVectorStore
+
+    settings = get_settings()
+    return RAGPipeline(
+        vectorstore=PineconeVectorStore(
+            api_key=secrets["pinecone_api_key"],
+            index_name=settings.pinecone_index_name,
+        ),
+        storage=S3Storage(
+            bucket_name=settings.s3_bucket_name, region=settings.aws_region
+        ),
+        chunk_size=settings.chunk_size,
+        chunk_overlap=settings.chunk_overlap,
     )
 
 

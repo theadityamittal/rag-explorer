@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from admin.setup import SetupDependencies, _is_valid_url, process_setup_message
 from llm.provider import LLMResponse
+from rag.scraper import ScrapedPage
 from state.models import (
     OnboardingPlan,
     PlanStatus,
@@ -45,11 +46,64 @@ def _make_deps(**overrides) -> SetupDependencies:
         "sqs_client": MagicMock(),
         "s3_client": MagicMock(),
         "s3_bucket": "test-bucket",
+        "rag_pipeline": MagicMock(),
     }
     defaults.update(overrides)
     # Default: plenty of time remaining
     defaults["lambda_context"].get_remaining_time_in_millis.return_value = 300_000
     return SetupDependencies(**defaults)
+
+
+def _page(path: str = "", text: str = "We run a food bank.") -> ScrapedPage:
+    url = f"https://example.com{path}"
+    return ScrapedPage(url=url, title="T", text=text, raw_html=f"<p>{text}</p>")
+
+
+class TestWebsiteIndexing:
+    """The website the admin gives has to end up in the search index."""
+
+    def _run(self, *, pages, text="https://example.com", step="awaiting_url", **deps):
+        d = _make_deps(**deps)
+        d.slack_client.list_usergroups.return_value = []
+        with patch("rag.scraper.scrape_site", return_value=pages):
+            state = process_setup_message(
+                text=text, action_id=None, setup_state=_make_state(step=step), deps=d
+            )
+        messages = [c[1]["text"] for c in d.slack_client.send_message.call_args_list]
+        return d, state, messages
+
+    def test_every_page_is_saved(self):
+        deps, state, _ = self._run(pages=[_page("/a"), _page("/b")])
+
+        saved = [c.kwargs for c in deps.rag_pipeline.ingest_page.call_args_list]
+        assert [s["url"] for s in saved] == [
+            "https://example.com/a",
+            "https://example.com/b",
+        ]
+        assert {s["workspace_id"] for s in saved} == {"W1"}
+        assert state.step == "teams"
+
+    def test_one_bad_page_does_not_lose_the_rest(self):
+        pipeline = MagicMock()
+        pipeline.ingest_page.side_effect = [RuntimeError("index is busy"), 3]
+
+        _, _, messages = self._run(
+            pages=[_page("/a"), _page("/b")], rag_pipeline=pipeline
+        )
+
+        assert any("I read 1 page of" in m for m in messages)
+
+    def test_admin_is_told_when_nothing_was_saved(self):
+        _, state, messages = self._run(pages=[])
+
+        assert any("couldn't read any pages" in m for m in messages)
+        assert state.step == "teams"
+
+    def test_sending_an_address_at_the_team_step_tries_again(self):
+        deps, state, _ = self._run(pages=[_page()], step="teams")
+
+        deps.rag_pipeline.ingest_page.assert_called_once()
+        assert state.website_url == "https://example.com"
 
 
 class TestAdminSetup:
@@ -106,7 +160,7 @@ class TestAdminSetup:
         deps = _make_deps()
         deps.slack_client.list_usergroups.return_value = []
 
-        mock_pages = [MagicMock() for _ in range(3)]
+        mock_pages = [_page(f"/{i}") for i in range(3)]
         with patch("rag.scraper.scrape_site", return_value=mock_pages):
             process_setup_message(
                 text="https://example.com",
@@ -137,7 +191,7 @@ class TestAdminSetup:
         assert result.scrape_manifest_key != ""
         deps.sqs_client.send_message.assert_called()
         sqs_body = json.loads(deps.sqs_client.send_message.call_args[1]["MessageBody"])
-        assert sqs_body["type"] == "setup_resume"
+        assert (sqs_body["user_id"], sqs_body["text"]) == ("U_ADMIN", "")
 
     def test_scraping_resumes_from_manifest(self):
         state = _make_state(
@@ -148,11 +202,13 @@ class TestAdminSetup:
         deps = _make_deps()
         deps.slack_client.list_usergroups.return_value = []
 
-        result = process_setup_message(
-            text="", action_id=None, setup_state=state, deps=deps
-        )
+        with patch("rag.scraper.scrape_site", return_value=[_page()]):
+            result = process_setup_message(
+                text="", action_id=None, setup_state=state, deps=deps
+            )
 
-        # Should resume and eventually transition to teams
+        # Should read the site again, then transition to teams
+        deps.rag_pipeline.ingest_page.assert_called_once()
         assert result.step == "teams"
         messages = [c[1]["text"] for c in deps.slack_client.send_message.call_args_list]
         assert any("resum" in m.lower() for m in messages)
@@ -318,8 +374,12 @@ class TestAdminSetup:
 
         deps.sqs_client.send_message.assert_called()
         sqs_body = json.loads(deps.sqs_client.send_message.call_args[1]["MessageBody"])
-        assert sqs_body["type"] == "onboard_user"
+        assert sqs_body["event_type"] == "team_join"
         assert sqs_body["user_id"] == "U_PENDING"
+        # A FIFO queue refuses messages without these two
+        sent = deps.sqs_client.send_message.call_args[1]
+        assert sent["MessageGroupId"] == "W1#U_PENDING"
+        assert sent["MessageDeduplicationId"] == "pending_join:W1:U_PENDING"
 
 
 class TestSetupLLMFallback:

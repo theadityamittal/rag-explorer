@@ -160,7 +160,7 @@ class TestSlackOAuthEnhanced:
         mock_store.save_setup_state.assert_called_once()
         setup_state_arg = mock_store.save_setup_state.call_args.kwargs["setup_state"]
         assert setup_state_arg.workspace_id == "T123"
-        assert setup_state_arg.step == "welcome"
+        assert setup_state_arg.step == "awaiting_url"
         assert setup_state_arg.admin_user_id == "U_ADMIN_001"
 
     @patch("slack.oauth.WebClient")

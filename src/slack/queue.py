@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import boto3
 
@@ -22,8 +22,12 @@ def enqueue_to_sqs(msg: SQSMessage) -> None:
         logger.error("SQS_QUEUE_URL not set")
         return
 
-    sqs = boto3.client("sqs")
-    sqs.send_message(
+    send_to_queue(sqs_client=boto3.client("sqs"), queue_url=queue_url, msg=msg)
+
+
+def send_to_queue(*, sqs_client: Any, queue_url: str, msg: SQSMessage) -> None:
+    """Send a message with the ordering and deduplication ids a FIFO queue requires."""
+    sqs_client.send_message(
         QueueUrl=queue_url,
         MessageBody=json.dumps(msg.to_dict()),
         MessageGroupId=f"{msg.workspace_id}#{msg.user_id}",

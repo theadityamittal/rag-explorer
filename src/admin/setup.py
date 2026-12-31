@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -16,8 +17,11 @@ from urllib.parse import urlparse
 
 from gcal.oauth import build_authorization_url
 from slack.blocks import calendar_setup_prompt, channel_mapping, team_confirmation
+from slack.models import EventType, SQSMessage
+from slack.queue import send_to_queue
 
 if TYPE_CHECKING:
+    from rag.scraper import ScrapedPage
     from state.dynamo import DynamoStateStore
     from state.models import SetupState
 
@@ -25,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 # Minimum Lambda time remaining before self-enqueue (ms)
 _TIMEOUT_THRESHOLD_MS = 60_000
+
+# Stop crawling with this much Lambda time left, so the pages can still be saved (ms)
+_INDEXING_RESERVE_MS = 180_000
 
 # URL validation pattern — requires scheme and domain
 _URL_PATTERN = re.compile(
@@ -51,10 +58,16 @@ class SetupDependencies:
     s3_client: Any = None  # boto3 S3 client for manifest storage
     s3_bucket: str = ""
     llm_router: Any = None  # LLMRouter — used for fallback guidance messages
+    rag_pipeline: Any = None  # RAGPipeline — saves the website for search_kb
 
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _clean_url(text: str) -> str:
+    """Undo Slack's auto-linking: <https://example.com|example.com>."""
+    return text.strip().strip("<>").split("|")[0]
 
 
 def _is_valid_url(text: str) -> bool:
@@ -185,8 +198,7 @@ def _handle_awaiting_url(
         )
         return state
 
-    # Slack auto-links URLs: <https://example.com> or <https://example.com|example.com>
-    url = text.strip().strip("<>").split("|")[0]
+    url = _clean_url(text)
     if not _is_valid_url(url):
         return _llm_fallback(
             text=text,
@@ -205,19 +217,18 @@ def _handle_awaiting_url(
 
     deps.slack_client.send_message(
         channel=state.admin_user_id,
-        text=f"Got it! Scraping *{url}* for knowledge base content...",
+        text=f"Got it! Reading *{url}* so I can answer questions from it...",
     )
 
-    # Attempt actual scraping; fall through to teams on failure or stub
     new_state = _run_scraping(state=new_state, deps=deps)
     return new_state
 
 
 def _run_scraping(*, state: SetupState, deps: SetupDependencies) -> SetupState:
-    """Execute scraping with Lambda timeout awareness.
+    """Crawl the website, save its pages to the search index, move on to teams.
 
-    If scraping completes, transitions to teams step.
-    If Lambda is about to timeout, saves manifest to S3 and self-enqueues.
+    Safe to run again for the same site: a page's chunks keep the same ids, so a
+    second run overwrites them. If Lambda is about to time out, self-enqueues.
     """
     try:
         from rag.scraper import scrape_site  # noqa: F811
@@ -226,40 +237,70 @@ def _run_scraping(*, state: SetupState, deps: SetupDependencies) -> SetupState:
         if remaining < _TIMEOUT_THRESHOLD_MS:
             return _self_enqueue(state=state, deps=deps)
 
-        pages = scrape_site(state.website_url, max_pages=50)
-        logger.info("Scraped %d pages from %s", len(pages), state.website_url)
+        pages = scrape_site(
+            state.website_url,
+            max_pages=50,
+            timeout=10.0,
+            should_stop=lambda: (
+                _get_remaining_ms(deps.lambda_context) < _INDEXING_RESERVE_MS
+            ),
+        )
+        saved = _index_pages(pages=pages, state=state, deps=deps)
+    except Exception:
+        logger.exception("Reading %s failed, proceeding to teams", state.website_url)
+        saved = 0
 
-        deps.slack_client.send_message(
-            channel=state.admin_user_id,
-            text=f"Scraping complete — found {len(pages)} pages.",
+    if saved:
+        count = "1 page" if saved == 1 else f"{saved} pages"
+        text = f"I read {count} of your website, so I can answer questions from it."
+    else:
+        text = (
+            f"I couldn't read any pages from {state.website_url}, so I can't answer "
+            "questions about your organization yet. Send me a website address to try "
+            "again, or carry on with team setup."
         )
-    except Exception as exc:
-        logger.warning("Scraping failed, proceeding to teams: %s", exc)
-        deps.slack_client.send_message(
-            channel=state.admin_user_id,
-            text="Scraping finished (some pages may have been skipped). Moving on to team setup.",
-        )
+    deps.slack_client.send_message(channel=state.admin_user_id, text=text)
 
     return _transition_to_teams(state=state, deps=deps)
+
+
+def _index_pages(
+    *, pages: list[ScrapedPage], state: SetupState, deps: SetupDependencies
+) -> int:
+    """Save each page to the workspace's search index. Returns how many were saved."""
+    if deps.rag_pipeline is None:
+        raise RuntimeError("No search index configured, cannot save the website")
+
+    saved = 0
+    for page in pages:
+        try:
+            chunks = deps.rag_pipeline.ingest_page(
+                workspace_id=state.workspace_id,
+                url=page.url,
+                text=page.text,
+                raw_html=page.raw_html,
+                metadata={"title": page.title},
+            )
+        except Exception:
+            logger.exception("Could not save %s", page.url)
+            continue
+        if chunks:
+            saved += 1
+    logger.info("Saved %d of %d pages", saved, len(pages))
+    return saved
 
 
 def _handle_scraping(
     *, text: str, action_id: str | None, state: SetupState, deps: SetupDependencies
 ) -> SetupState:
-    """Resume scraping from S3 manifest (self-enqueue continuation)."""
-    remaining = _get_remaining_ms(deps.lambda_context)
-    if remaining < _TIMEOUT_THRESHOLD_MS:
-        return _self_enqueue(state=state, deps=deps)
-
-    # If we have a manifest, resume from it
+    """Resume after a timeout or a crash by reading the website again."""
     if state.scrape_manifest_key:
         deps.slack_client.send_message(
             channel=state.admin_user_id,
-            text="Resuming scraping from where we left off...",
+            text="Resuming: I'm reading your website now...",
         )
 
-    # For now, transition to teams (full manifest-resume is Phase 2+)
-    return _transition_to_teams(state=state, deps=deps)
+    return _run_scraping(state=state, deps=deps)
 
 
 def _transition_to_teams(*, state: SetupState, deps: SetupDependencies) -> SetupState:
@@ -313,6 +354,11 @@ def _handle_teams(
             ),
         )
         return state
+
+    # A website address here means "try reading it again"
+    url = _clean_url(text)
+    if _is_valid_url(url):
+        return _handle_awaiting_url(text=url, action_id=None, state=state, deps=deps)
 
     # Manual team input (comma-separated)
     if text.strip():
@@ -583,13 +629,20 @@ def _self_enqueue(*, state: SetupState, deps: SetupDependencies) -> SetupState:
     deps.state_store.save_setup_state(setup_state=new_state)
 
     if deps.sqs_client and deps.sqs_queue_url:
-        deps.sqs_client.send_message(
-            QueueUrl=deps.sqs_queue_url,
-            MessageBody=json.dumps(
-                {
-                    "type": "setup_resume",
-                    "workspace_id": state.workspace_id,
-                }
+        # An empty message from the admin: the worker re-runs the current step
+        send_to_queue(
+            sqs_client=deps.sqs_client,
+            queue_url=deps.sqs_queue_url,
+            msg=SQSMessage(
+                version="1.0",
+                event_id=f"setup_resume:{state.workspace_id}:{time.time_ns()}",
+                workspace_id=state.workspace_id,
+                user_id=state.admin_user_id,
+                channel_id=state.admin_user_id,
+                event_type=EventType.MESSAGE,
+                text="",
+                timestamp=_now_iso(),
+                is_dm=True,
             ),
         )
 
@@ -609,16 +662,23 @@ def _enqueue_pending_users(*, state: SetupState, deps: SetupDependencies) -> Non
         logger.info("No pending users to enqueue for workspace %s", state.workspace_id)
         return
 
-    if deps.sqs_client and deps.sqs_queue_url:
+    if not (deps.sqs_client and deps.sqs_queue_url):
+        logger.error("No queue configured: %d waiting users not greeted", len(pending))
+    else:
         for plan in pending:
-            deps.sqs_client.send_message(
-                QueueUrl=deps.sqs_queue_url,
-                MessageBody=json.dumps(
-                    {
-                        "type": "onboard_user",
-                        "workspace_id": state.workspace_id,
-                        "user_id": plan.user_id,
-                    }
+            # Replay the join they made during setup: the worker greets them now
+            send_to_queue(
+                sqs_client=deps.sqs_client,
+                queue_url=deps.sqs_queue_url,
+                msg=SQSMessage(
+                    version="1.0",
+                    event_id=f"pending_join:{state.workspace_id}:{plan.user_id}",
+                    workspace_id=state.workspace_id,
+                    user_id=plan.user_id,
+                    channel_id="",
+                    event_type=EventType.TEAM_JOIN,
+                    text="",
+                    timestamp=_now_iso(),
                 ),
             )
             logger.info(
