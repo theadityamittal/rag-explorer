@@ -1,0 +1,585 @@
+"""What Sherpa's messages, forms and Home tab look like, in Slack's Block Kit."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from sherpa.clock import spoken
+from sherpa.models import StepState
+
+if TYPE_CHECKING:
+    from sherpa.ai.providers import Choice
+    from sherpa.models import (
+        Channel,
+        OrganizationSetup,
+        Person,
+        Question,
+        Slot,
+        Step,
+    )
+
+Block = dict[str, Any]
+
+MAX_SLOTS = 5
+
+START_OVER_CONFIRM = (
+    "Start over?",
+    "Your plan, our conversation, your orientation booking and reminders will be "
+    "cleared.",
+    "Start over",
+)
+DELETE_CONFIRM = (
+    "Delete your data?",
+    "Everything I hold about you goes, bookings included. Backups keep it for up to a "
+    "week. Our messages stay in Slack.",
+    "Delete",
+)
+
+PROMPTS = [
+    {"title": "What's next for me?", "message": "What's my next onboarding step?"},
+    {"title": "Show my plan", "message": "Show me my onboarding plan."},
+    {
+        "title": "Ask about the organization",
+        "message": "What does the organization do?",
+    },
+    {"title": "Book orientation", "message": "When can I come to orientation?"},
+]
+
+
+# --- Pieces --------------------------------------------------------------------
+
+
+def text(value: str) -> Block:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": value[:3000]}}
+
+
+def _small(value: str) -> Block:
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": value[:3000]}]}
+
+
+def _title(value: str) -> Block:
+    return {"type": "header", "text": {"type": "plain_text", "text": value[:150]}}
+
+
+def _button(
+    label: str,
+    action: str,
+    *,
+    value: str = "",
+    style: str = "",
+    confirm: tuple[str, str, str] | None = None,
+) -> Block:
+    button: Block = {
+        "type": "button",
+        "action_id": action,
+        "text": {"type": "plain_text", "text": label},
+    }
+    if value:
+        button["value"] = value
+    if style:
+        button["style"] = style
+    if confirm:
+        title, body, yes = confirm
+        button["confirm"] = {
+            "title": {"type": "plain_text", "text": title},
+            "text": {"type": "plain_text", "text": body},
+            "confirm": {"type": "plain_text", "text": yes},
+            "deny": {"type": "plain_text", "text": "Cancel"},
+        }
+    return button
+
+
+def _actions(*buttons: Block) -> Block:
+    return {"type": "actions", "elements": list(buttons)}
+
+
+def _quote(value: str) -> str:
+    return "\n".join(f">{line}" for line in escape(value).splitlines())
+
+
+def escape(value: str) -> str:
+    """Slack reads these three characters as markup, so <!channel> would ping people."""
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+# --- Messages ------------------------------------------------------------------
+
+
+def markdown(value: str) -> list[Block]:
+    return [{"type": "markdown", "text": value}]
+
+
+def rate_answer(key: str) -> list[Block]:
+    """Thumbs up and down under an answer from the handbook."""
+
+    def option(label: str, value: str) -> Block:
+        return {
+            "text": {"type": "plain_text", "text": label},
+            "value": f"{value}:{key}",
+        }
+
+    return [
+        {
+            "type": "context_actions",
+            "elements": [
+                {
+                    "type": "feedback_buttons",
+                    "action_id": "rate_answer",
+                    "positive_button": option("Helpful", "good"),
+                    "negative_button": option("Not helpful", "bad"),
+                }
+            ],
+        }
+    ]
+
+
+def question_for_coordinator(question: Question) -> list[Block]:
+    return [
+        text(f"<@{question.user_id}> asked something I couldn't answer:"),
+        text(_quote(question.text)),
+        _actions(
+            _button(
+                "Answer", "answer_question", value=str(question.id), style="primary"
+            )
+        ),
+        _small("I'll pass your answer on. You choose whether I may reuse it."),
+    ]
+
+
+def introduction_draft(draft_id: int, channel: Channel, words: str) -> list[Block]:
+    return [
+        text(f"Here's an introduction for <#{channel.id}>:"),
+        text(_quote(words)),
+        _actions(
+            _button(
+                "Post it", "post_introduction", value=str(draft_id), style="primary"
+            ),
+            _button("Don't post", "discard_introduction", value=str(draft_id)),
+        ),
+        _small("Only you can see this. To change it, tell me what to change."),
+    ]
+
+
+def introduction(user_id: str, words: str) -> list[Block]:
+    return [text(f"👋 Meet <@{user_id}>:"), text(_quote(words))]
+
+
+def check_in(message: str, carry_on: str, stop: str) -> list[Block]:
+    return [
+        text(message),
+        _actions(
+            _button(carry_on, "check_in_continue", style="primary"),
+            _button(stop, "check_in_stop"),
+        ),
+    ]
+
+
+def one_button(message: str, label: str, action: str) -> list[Block]:
+    """A message with one button, for when the Home tab isn't at hand."""
+    confirms = {
+        "start_over": START_OVER_CONFIRM,
+        "delete_my_data": DELETE_CONFIRM,
+    }
+    return [
+        text(message),
+        _actions(_button(label, action, style="primary", confirm=confirms.get(action))),
+    ]
+
+
+# --- Home tab ------------------------------------------------------------------
+
+
+def home(
+    *,
+    setup: OrganizationSetup,
+    person: Person | None,
+    steps: list[Step],
+    booking: Slot | None,
+    is_coordinator: bool,
+    sources: list[dict[str, Any]],
+    ai: Choice | None = None,
+    backup_ai: Choice | None = None,
+    notice: str = "",
+) -> dict[str, Any]:
+    """Each person's Home tab: their plan, and the controls if they're a coordinator."""
+    blocks: list[Block] = []
+    if notice:
+        blocks += [text(notice), {"type": "divider"}]
+    if is_coordinator:
+        blocks += _home_for_coordinator(setup, sources, ai, backup_ai)
+    elif not setup.done:
+        blocks.append(
+            text("I'm not set up yet. A workspace admin can do that from this tab.")
+        )
+
+    if steps and person:
+        done = sum(1 for s in steps if s.state == StepState.DONE)
+        marks = {
+            StepState.DONE: "✅",
+            StepState.IN_PROGRESS: "▶️",
+            StepState.PENDING: "◻️",
+        }
+        blocks += [
+            _title("Your onboarding"),
+            text("\n".join(f"{marks[s.state]} {escape(s.title)}" for s in steps)),
+            _small(
+                f"{done} of {len(steps)} done"
+                + (
+                    f" · Orientation: {spoken(booking.starts_at, person.time_zone)}"
+                    if booking
+                    else ""
+                )
+            ),
+        ]
+    elif setup.done and not is_coordinator:
+        blocks.append(
+            text(
+                "Say hello in the *Messages* tab and I'll put a plan together for you."
+            )
+        )
+
+    if person and (steps or person.last_heard_at):
+        blocks.append(
+            _actions(
+                _button(
+                    "Start over",
+                    "start_over",
+                    confirm=START_OVER_CONFIRM,
+                ),
+                _button(
+                    "Delete my data",
+                    "delete_my_data",
+                    style="danger",
+                    confirm=DELETE_CONFIRM,
+                ),
+            )
+        )
+    blocks.append(
+        _small(
+            "I'm software that uses an AI model, so I can be wrong. What you write to "
+            "me is sent to that model."
+        )
+    )
+    return {"type": "home", "blocks": blocks[:100]}
+
+
+def _home_for_coordinator(
+    setup: OrganizationSetup,
+    sources: list[dict[str, Any]],
+    ai: Choice | None,
+    backup_ai: Choice | None,
+) -> list[Block]:
+    if not setup.done:
+        return [
+            _title("Set up Sherpa"),
+            text(
+                "Give me your website, the channels volunteers can join and your "
+                "orientation times. It takes about five minutes."
+            ),
+            _actions(_button("Set up", "open_setup", style="primary")),
+            {"type": "divider"},
+        ]
+    pages = [s for s in sources if s["kind"] == "website"]
+    files = [s for s in sources if s["kind"] == "pdf"]
+    answers = [s for s in sources if s["kind"] == "answer"]
+    facts = [
+        f"*Website:* {setup.website or 'none'}"
+        + (f" ({_count(len(pages), 'page')} read)" if setup.website else ""),
+        f"*Handbooks:* {', '.join(escape(f['title']) for f in files) or 'none yet, send me a PDF in Messages'}",
+        f"*Saved answers:* {len(answers)}",
+        f"*Channels:* {' '.join(f'<#{c.id}>' for c in setup.channels) or 'none'}",
+        f"*Questions go to:* <@{setup.coordinator_id}>",
+    ]
+    if ai:
+        facts.append(f"*AI:* {escape(ai.model)}, messages go to {escape(ai.goes_to)}")
+    if backup_ai:
+        facts.append(
+            f"*Backup AI:* {escape(backup_ai.model)}, {escape(backup_ai.goes_to)}, "
+            + ("allowed" if setup.backup_ai else "off until you allow it in the setup")
+        )
+    blocks = [
+        _title("Sherpa for coordinators"),
+        text("\n".join(facts)),
+        _actions(
+            _button("Change setup", "open_setup"),
+            _button("Read the website again", "read_website"),
+            _button("Everyone's progress", "show_progress"),
+        ),
+    ]
+    for source in [*files, *answers][:20]:
+        blocks.append(
+            {
+                **text(
+                    f"{'📄' if source['kind'] == 'pdf' else '💬'} {escape(_short(source['title']))}"
+                ),
+                "accessory": _button(
+                    "Remove",
+                    "remove_source",
+                    value=str(source["id"]),
+                    confirm=(
+                        "Remove this?",
+                        "I won't use it in answers any more.",
+                        "Remove",
+                    ),
+                ),
+            }
+        )
+    return [*blocks, {"type": "divider"}]
+
+
+# --- Forms ---------------------------------------------------------------------
+
+
+def _input(
+    block_id: str, label: str, element: Block, *, hint: str = "", optional: bool = True
+) -> Block:
+    block: Block = {
+        "type": "input",
+        "block_id": block_id,
+        "label": {"type": "plain_text", "text": label},
+        "element": {"action_id": "value", **element},
+        "optional": optional,
+    }
+    if hint:
+        block["hint"] = {"type": "plain_text", "text": hint}
+    return block
+
+
+def setup_form(
+    setup: OrganizationSetup,
+    slots: list[Slot],
+    *,
+    suggested_name: str,
+    user_id: str,
+    backup_ai: Choice | None = None,
+) -> dict[str, Any]:
+    """The setup form, filled in with what's there already."""
+    options = {
+        "check_ins": "Check in with volunteers who go quiet",
+        "weekly_summary": "Send the coordinator a summary every Monday",
+    }
+    if backup_ai:
+        options["backup_ai"] = (
+            f"If the AI fails, use {backup_ai.model}. Messages then go to "
+            f"{backup_ai.goes_to}"
+        )[:75]
+    chosen = [n for n in options if getattr(setup, n)]
+
+    def option(name: str) -> Block:
+        return {"text": {"type": "plain_text", "text": options[name]}, "value": name}
+
+    place = slots[0].place if slots else ""
+    minutes = slots[0].minutes if slots else 60
+    capacity = slots[0].capacity if slots else 20
+    blocks = [
+        _input(
+            "organization",
+            "Organization's name",
+            {
+                "type": "plain_text_input",
+                "initial_value": setup.organization or suggested_name,
+                "max_length": 80,
+            },
+            optional=False,
+        ),
+        _input(
+            "website",
+            "Website",
+            {"type": "url_text_input"}
+            | ({"initial_value": setup.website} if setup.website else {}),
+            hint="I read its public pages to answer questions. You can also send me "
+            "PDF handbooks in Messages.",
+        ),
+        _input(
+            "coordinator",
+            "Who answers what I can't?",
+            {
+                "type": "users_select",
+                "initial_user": setup.coordinator_id or user_id,
+            },
+            optional=False,
+        ),
+        _input(
+            "channels",
+            "Channels volunteers can join",
+            {"type": "multi_channels_select", "max_selected_items": 25}
+            | (
+                {"initial_channels": [c.id for c in setup.channels]}
+                if setup.channels
+                else {}
+            ),
+            hint="Public channels. I join them, and use each channel's description to "
+            "tell which one suits whom.",
+        ),
+        {"type": "divider"},
+        text("*Orientation times* (leave empty if you don't hold any)"),
+    ]
+    for i in range(MAX_SLOTS):
+        slot = slots[i] if i < len(slots) else None
+        blocks.append(
+            _input(
+                f"slot_{slot.id}" if slot else f"slot_new{i}",
+                f"Time {i + 1}" + (f" ({slot.booked} booked)" if slot else ""),
+                {"type": "datetimepicker"}
+                | (
+                    {"initial_date_time": int(slot.starts_at.timestamp())}
+                    if slot
+                    else {}
+                ),
+            )
+        )
+    blocks += [
+        _input(
+            "place",
+            "Place or meeting link",
+            {"type": "plain_text_input", "max_length": 300}
+            | ({"initial_value": place} if place else {}),
+        ),
+        _input(
+            "minutes",
+            "How long, in minutes",
+            {
+                "type": "number_input",
+                "is_decimal_allowed": False,
+                "initial_value": str(minutes),
+                "min_value": "5",
+                "max_value": "600",
+            },
+            optional=False,
+        ),
+        _input(
+            "capacity",
+            "Places at each time",
+            {
+                "type": "number_input",
+                "is_decimal_allowed": False,
+                "initial_value": str(capacity),
+                "min_value": "1",
+                "max_value": "500",
+            },
+            optional=False,
+        ),
+        {"type": "divider"},
+        _input(
+            "options",
+            "Also",
+            {"type": "checkboxes", "options": [option(n) for n in options]}
+            | ({"initial_options": [option(n) for n in chosen]} if chosen else {}),
+        ),
+    ]
+    return {
+        "type": "modal",
+        "callback_id": "setup",
+        "title": {"type": "plain_text", "text": "Set up Sherpa"},
+        "submit": {"type": "plain_text", "text": "Save"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": blocks,
+    }
+
+
+def read_setup_form(values: dict[str, Any]) -> dict[str, Any]:
+    """The form's answers in plain form."""
+
+    def field(block_id: str) -> dict[str, Any]:
+        found: dict[str, Any] = values.get(block_id, {}).get("value", {})
+        return found
+
+    return {
+        "organization": (field("organization").get("value") or "").strip(),
+        "website": (field("website").get("value") or "").strip(),
+        "coordinator_id": field("coordinator").get("selected_user") or "",
+        "channel_ids": field("channels").get("selected_channels") or [],
+        "slots": {
+            block_id.removeprefix("slot_"): datetime.fromtimestamp(moment, UTC)
+            for block_id in values
+            if block_id.startswith("slot_")
+            and (moment := field(block_id).get("selected_date_time"))
+        },
+        "place": (field("place").get("value") or "").strip(),
+        "minutes": int(field("minutes").get("value") or 60),
+        "capacity": int(field("capacity").get("value") or 20),
+        "options": [o["value"] for o in field("options").get("selected_options") or []],
+    }
+
+
+def answer_form(question: Question) -> dict[str, Any]:
+    return {
+        "type": "modal",
+        "callback_id": "answer",
+        "private_metadata": str(question.id),
+        "title": {"type": "plain_text", "text": "Answer a question"},
+        "submit": {"type": "plain_text", "text": "Send"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            text(f"<@{question.user_id}> asked:\n{_quote(question.text)}"),
+            _input(
+                "answer",
+                "Your answer",
+                {"type": "plain_text_input", "multiline": True, "max_length": 2500},
+                optional=False,
+            ),
+            {"type": "divider"},
+            _input(
+                "share",
+                "Keep it?",
+                {
+                    "type": "checkboxes",
+                    "options": [
+                        {
+                            "text": {
+                                "type": "plain_text",
+                                "text": "Save for everyone, so I can answer it next time",
+                            },
+                            "value": "share",
+                        }
+                    ],
+                },
+                hint="Leave this off if the answer is only about this person.",
+            ),
+            _input(
+                "question",
+                "If you keep it: the question, without personal details",
+                {
+                    "type": "plain_text_input",
+                    "initial_value": question.text,
+                    "max_length": 500,
+                },
+                optional=False,
+            ),
+            _input(
+                "saved_answer",
+                "If you keep it: the answer for everyone",
+                {"type": "plain_text_input", "multiline": True, "max_length": 2500},
+                hint="Empty means the same words as above.",
+            ),
+        ],
+    }
+
+
+def progress_view(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    blocks: list[Block] = []
+    for row in rows[:45]:
+        line = f"{row['volunteer']} · {escape(row['role'])}"
+        if row["steps_done"]:
+            line += f" · {row['steps_done']} steps"
+        if row["current_step"]:
+            line += f"\nOn “{escape(row['current_step'])}”"
+        line += f"\nLast active {row['last_active']}, orientation {row['orientation']}"
+        if row["gone_quiet"]:
+            line += " · *gone quiet*"
+        blocks.append(text(line))
+    return {
+        "type": "modal",
+        "title": {"type": "plain_text", "text": "Everyone's progress"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "blocks": blocks or [text("Nobody has started onboarding yet.")],
+    }
+
+
+def _short(value: str, limit: int = 150) -> str:
+    return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
