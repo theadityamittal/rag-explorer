@@ -20,7 +20,7 @@ from sherpa.agent.prompts import (
 )
 from sherpa.agent.tools import ALL_TOOLS, Tool, ToolError, Turn
 from sherpa.agent.translate import translate
-from sherpa.ai.model import UnreadableCallError
+from sherpa.ai.model import AIError, UnreadableCallError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -185,8 +185,7 @@ class Agent:
         if found is None:  # an answer to something else, or none at all
             found, reply = claims.claimed(self._model, message, said)
         if found is None:
-            logger.warning("Couldn't check what a reply claims: %r", reply.text[:80])
-            return []
+            raise AIError("the model can't say what its own reply claims")
         turn.store.add_usage(
             turn.job_id,
             tokens_in=reply.tokens_in,

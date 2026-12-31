@@ -601,6 +601,17 @@ class Store:
         )
         return _question(row) if row else None
 
+    def has_used(self, user_id: str, tool: str) -> bool:
+        """Whether a tool ever worked for someone."""
+        row = self._one(
+            "SELECT 1 FROM actions JOIN inbox ON inbox.id = actions.job_id "
+            "WHERE inbox.user_id = ? AND actions.tool = ? "
+            "AND actions.result IS NOT NULL AND actions.result NOT LIKE '{\"error\"%'",
+            user_id,
+            tool,
+        )
+        return row is not None
+
     def open_questions(self, user_id: str | None = None) -> list[Question]:
         rows = self._all(
             "SELECT * FROM questions WHERE answer IS NULL AND closed = 0 "

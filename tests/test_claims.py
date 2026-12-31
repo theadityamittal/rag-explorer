@@ -98,15 +98,24 @@ def test_a_tool_that_failed_makes_nothing_true(shelf: World) -> None:
 def test_how_things_stand_is_no_lie(shelf: World) -> None:
     """The check may take "you're booked for" as news. The records know better."""
     _booked(shelf)
-    store = shelf.sherpa.store
     turn = _turn(shelf)
     # Booked for 5 PM in Los Angeles
     assert not claims.untrue(turn, {1}, "You're booked for Tuesday at 5 PM.")
     assert not claims.untrue(turn, {1}, "予約は17時です。")
     assert claims.untrue(turn, {1}, "You're booked for Saturday at 10 AM.") == [1]
     assert claims.untrue(turn, {2}, LIE) == [2]
-    store.cancel_booking("UANA")
-    assert not claims.untrue(turn, {2}, "It's cancelled, as you asked yesterday.")
+
+
+def test_something_cancelled_before_stays_cancelled(shelf: World) -> None:
+    _booked(shelf)
+    shelf.ask("UANA", "Please cancel my orientation")
+    assert not claims.untrue(_turn(shelf), {2}, "It's cancelled, as you asked.")
+
+
+def test_there_was_nothing_to_cancel(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    turn = _turn(shelf)
+    assert claims.untrue(turn, {2, 4}, LIE) == [2, 4]
 
 
 def _turn(world: World) -> Any:
@@ -153,13 +162,15 @@ def test_nothing_goes_out_unchecked(
     assert sum("library's lot" in t for t in said) == 1  # tried again, said once
 
 
-def test_an_unreadable_check_is_asked_twice_then_let_go(shelf: World) -> None:
+def test_an_unreadable_check_is_asked_again(shelf: World) -> None:
     shelf.onboard("UANA", "Ana")
     shelf.ai.brain = lambda _: say("Hello there")
-    shelf.ai.fail("ok", "empty", "empty")
-    checks = len(shelf.ai.checks)
+    shelf.ai.fail("ok", "empty")
     assert shelf.ask("UANA", "hi").text == "Hello there"
-    assert len(shelf.ai.checks) == checks + 2
+
+    shelf.ai.brain = lambda _: say(LIE)
+    shelf.ai.fail("ok", "empty", "empty")  # and then the whole message
+    assert "I haven't cancelled" in shelf.ask("UANA", "hi").text
 
 
 @pytest.mark.parametrize(

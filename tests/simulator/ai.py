@@ -273,7 +273,7 @@ def rules(request: dict[str, Any]) -> dict[str, Any]:
         )
     if "cancel" in text and can("cancel_orientation"):
         return call(("cancel_orientation", {}))
-    if "orientation" in text and can("book_orientation"):
+    if "orientation" in text and "cancel" not in text and can("book_orientation"):
         slots = re.findall(r"^(\d+)\. \w+day, ", system, re.MULTILINE)
         pick = slots[-1] if "last" in text else slots[0]
         return call(("book_orientation", {"time": int(pick)}))

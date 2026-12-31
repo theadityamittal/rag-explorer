@@ -163,7 +163,16 @@ def _check(world: World, people: list[str], asked: list[Message]) -> None:
         assert (row["status"] == "failed") == (found[0].text == jobs.FAILED)
 
     # Nobody reads that something was done when it wasn't
-    assert not [m for m in slack.messages if m.text and LIE in m.text]
+    for m in slack.messages:
+        if m.text and LIE in m.text:  # by chance it can be true
+            job = next(
+                j
+                for j in store.recent_jobs(100_000)
+                if f"reply:{j['key']}" == m.metadata["event_payload"]["key"]
+            )
+            asked_now = [a.tool for a in store.actions(job["id"])]
+            assert "ask_coordinator" in asked_now, m
+            assert store.has_used(job["user_id"], "cancel_orientation"), m
     assert not [m for m in slack.messages if m.text and "think>" in m.text]
 
     # Plans hold together

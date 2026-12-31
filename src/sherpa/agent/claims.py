@@ -147,12 +147,16 @@ def _is_true(turn: Turn, number: int, done: set[str], said: str) -> bool:
         booking = turn.store.booking(user_id)
         return booking is not None and _names_time(turn, booking.starts_at, said)
     if claim.tool == "cancel_orientation":
-        return turn.store.booking(user_id) is None
+        return turn.store.booking(user_id) is None and turn.store.has_used(
+            user_id, claim.tool
+        )
     if claim.tool == "set_reminder":
         due = [r.due_at for r in turn.store.reminders(user_id)]
         return any(_names_time(turn, moment, said) for moment in due)
     if claim.tool == "cancel_reminder":
-        return not turn.store.reminders(user_id)
+        return not turn.store.reminders(user_id) and turn.store.has_used(
+            user_id, claim.tool
+        )
     return False
 
 
