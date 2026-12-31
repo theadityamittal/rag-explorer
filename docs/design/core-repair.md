@@ -38,7 +38,7 @@ The tests missed it because each one mocked the part next to it. The clearest ca
 
 - **Nothing ran against the real services.** The tests use moto for AWS and stand-ins for Slack, Pinecone, Google and Gemini. The first deploy should be to a test workspace.
 - **The model's judgment.** The test's model is a script. Whether Gemini picks the right tool, asks good questions and stays on the plan needs evals.
-- **The "I don't know" mark is weak.** The score gives 0.2 just for finding five results, which a vector search nearly always does. Five unrelated results with a similarity of 0.2 score 0.31, above the mark of 0.3. The prompt also tells the model to admit it, but the mark needs real questions to tune it, and perhaps a different formula.
+- **The "I don't know" mark is weak.** The score gives 0.2 just for finding five results, which a vector search nearly always does. Five unrelated results with a similarity of 0.2 score about 0.32, above the mark of 0.3. The prompt also tells the model to admit it, but the mark needs real questions to tune it, and perhaps a different formula.
 
 ## Changes to know about before a deploy
 
