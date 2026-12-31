@@ -68,6 +68,15 @@ class TestSlackEvent:
         assert event.user_id == "U999"
         assert event.text == ""
 
+    def test_a_bot_that_joins_is_not_a_new_member(self):
+        """Installing another app sends team_join too."""
+        body = {
+            "event": {"type": "team_join", "user": {"id": "UBOT", "is_bot": True}},
+            "event_id": "Ev1",
+            "team_id": "W1",
+        }
+        assert SlackEvent.from_event_body(body).is_bot is True
+
     def test_subtype_parsed_from_event_body(self):
         body = {
             "event": {

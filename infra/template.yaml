@@ -41,7 +41,7 @@ Resources:
     Type: AWS::Serverless::Api
     Properties:
       StageName: prod
-      Description: Sherpa API - 5 routes
+      Description: Sherpa API - 6 routes
 
   # ============================================================
   # Lambda Layer (shared dependencies)
@@ -120,6 +120,12 @@ Resources:
           DYNAMODB_TABLE_NAME: !Ref StateTable
           KMS_KEY_ID: !Ref SecretsEncryptionKey
       Events:
+        Install:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApiGateway
+            Path: /slack/install
+            Method: get
         OAuthCallback:
           Type: Api
           Properties:
@@ -178,6 +184,7 @@ Resources:
       MemorySize: 512
       Environment:
         Variables:
+          SQS_QUEUE_URL: !Ref MessageQueue
           APP_SECRETS_ARN: !Ref AppSecrets
           KMS_KEY_ID: !Ref SecretsEncryptionKey
       Events:
@@ -189,6 +196,13 @@ Resources:
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref StateTable
+        # Queue waiting members after setup, and shorten the wait before a retry
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt MessageQueue.QueueName
+        - Statement:
+            - Effect: Allow
+              Action: sqs:ChangeMessageVisibility
+              Resource: !GetAtt MessageQueue.Arn
         - S3CrudPolicy:
             BucketName: !Ref DocumentBucket
         - AWSSecretsManagerGetSecretValuePolicy:
@@ -206,6 +220,9 @@ Resources:
       FunctionName: sherpa-kill-switch
       Handler: admin.kill_switch.lambda_handler
       CodeUri: ../src
+      Environment:
+        Variables:
+          API_GATEWAY_ID: !Ref ApiGateway
       Events:
         BudgetAlarm:
           Type: SNS
@@ -226,6 +243,9 @@ Resources:
       FunctionName: sherpa-health-check
       Handler: admin.health_check.lambda_handler
       CodeUri: ../src
+      Environment:
+        Variables:
+          APP_SECRETS_ARN: !Ref AppSecrets
       Events:
         DailyCheck:
           Type: Schedule
@@ -449,6 +469,9 @@ Outputs:
   ApiEndpoint:
     Description: API Gateway endpoint URL
     Value: !Sub "https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  SlackInstallUrl:
+    Description: Page that adds the bot to a Slack workspace
+    Value: !Sub "https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/prod/slack/install"
   SlackEventsUrl:
     Description: URL for Slack Events subscription
     Value: !Sub "https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/prod/slack/events"

@@ -54,7 +54,8 @@ class SlackEvent:
                 text="",
                 event_type=EventType.TEAM_JOIN,
                 timestamp=event.get("event_ts", ""),
-                is_bot=False,
+                # Installing another app also counts as a member joining
+                is_bot=isinstance(user_info, dict) and bool(user_info.get("is_bot")),
             )
 
         return cls(
