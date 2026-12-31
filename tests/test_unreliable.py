@@ -1,0 +1,439 @@
+"""What happens when Slack, the AI service, the model or this computer lets us down."""
+
+from __future__ import annotations
+
+import random
+import threading
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from sherpa import jobs
+from tests.simulator.ai import call, rules, say
+from tests.simulator.world import COORDINATOR
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from tests.simulator.world import World
+
+PARKING = "Where can I park my car?"
+
+
+def answers(world: World, user_id: str, words: str) -> int:
+    return sum(words in m.text for m in world.slack.seen_by(user_id))
+
+
+# --- Events --------------------------------------------------------------------
+
+
+def test_the_same_message_delivered_three_times(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    message = shelf.slack.say("UANA", PARKING)
+    shelf.slack.deliver(message)
+    shelf.settle()
+    shelf.slack.deliver(message)
+    shelf.settle()
+    assert answers(shelf, "UANA", "library's lot") == 1
+
+
+def test_messages_that_arrive_in_the_wrong_order(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    first = shelf.slack.say("UANA", PARKING, deliver=False)
+    second = shelf.slack.say("UANA", "What do greeters do?", deliver=False)
+    shelf.slack.deliver(second)
+    shelf.settle()
+    shelf.slack.deliver(first)
+    shelf.settle()
+    assert answers(shelf, "UANA", "library's lot") == 1
+    assert answers(shelf, "UANA", "Greeters welcome") == 1
+
+
+def test_a_lost_event_is_found_though_later_ones_arrived(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.slack.say("UANA", PARKING, deliver=False)
+    shelf.ask("UANA", "What do greeters do?")
+    assert answers(shelf, "UANA", "library's lot") == 0
+    shelf.pass_time(days=1)
+    assert answers(shelf, "UANA", "library's lot") == 1
+
+
+def test_a_join_event_twice(shelf: World) -> None:
+    for _ in range(2):
+        shelf.join("UANA", "Ana")
+    assert len(shelf.slack.seen_by("UANA")) == 1
+
+
+def test_bots_and_edits_are_left_alone(shelf: World) -> None:
+    shelf.slack.join("UBOT", "Robot", is_bot=True)
+    shelf.onboard("UANA", "Ana")
+    asked = len(shelf.ai.requests)
+    message = shelf.slack.say("UANA", "hello", deliver=False)
+    base = {**message.as_slack(), "channel": message.channel, "channel_type": "im"}
+    for extra in (
+        {"subtype": "message_changed"},
+        {"bot_id": "B9"},
+        {"text": "  "},
+        {"subtype": "message_deleted"},
+    ):
+        shelf.slack.send_event({**base, **extra})
+    shelf.settle()
+    assert len(shelf.ai.requests) == asked
+    assert not shelf.slack.seen_by("UBOT")
+
+
+def test_twenty_people_at_once(shelf: World) -> None:
+    """Everyone gets their own answers, in their own order, and only their own."""
+    people = [f"U{i:03d}" for i in range(20)]
+    for user in people:
+        shelf.slack.join(user, f"Name{user}")
+    shelf.settle(60)
+    questions = [("park", "library's lot"), ("greeters do", "Greeters welcome")]
+    everything = [
+        (user, text)
+        for user in people
+        for text in ("I'm a greeter", PARKING, "What do greeters do?")
+    ]
+    random.Random(7).shuffle(everything)
+    shelf.ai.delay = 0.01
+
+    threads = [
+        threading.Thread(target=shelf.slack.say, args=item) for item in everything
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    shelf.settle(60)
+
+    for user in people:
+        assert len(shelf.sherpa.store.steps(user)) == 6
+        for _, words in questions:
+            assert answers(shelf, user, words) == 1
+        others = [p for p in people if p != user]
+        assert not any(
+            f"Name{p}" in m.text for p in others for m in shelf.slack.seen_by(user)
+        )
+    for request in shelf.ai.requests:
+        names = {p for p in people if f"Name{p}" in str(request["messages"])}
+        assert len(names) <= 1, "one person's prompt held another's name"
+
+
+def test_quick_messages_from_one_person_are_answered_in_turn(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.ai.delay = 0.05
+    texts = [PARKING, "What do greeters do?", "Which shoes in the warehouse?"]
+    for text in texts:
+        shelf.slack.say("UANA", text)
+    shelf.settle()
+    said = [m.text for m in shelf.slack.seen_by("UANA")][-3:]
+    for text, words in zip(said, ("library", "Greeters", "closed-toe"), strict=True):
+        assert words in text
+
+
+# --- The AI service ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fault", ["429", "500", "not_json", "no_choices", "empty"])
+def test_one_hiccup_from_the_ai_service(shelf: World, fault: str) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.ai.fail(fault)
+    answer = shelf.ask("UANA", PARKING)
+    if fault in ("no_choices", "empty"):
+        assert "Could you ask that another way?" in answer.text
+    else:
+        assert "library's lot" in answer.text
+
+
+def test_an_ai_service_that_stays_down(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.ai.fail(*["500"] * 9)  # three tries of three requests
+    answer = shelf.ask("UANA", PARKING)
+    assert answer.text == jobs.FAILED
+    assert answers(shelf, "UANA", "something went wrong") == 1
+    # And the next message is not held up
+    assert "library's lot" in shelf.ask("UANA", PARKING).text
+    shelf.clock.moment = shelf.clock().replace(day=11, hour=17)
+    shelf.pass_time(minutes=1)
+    summary = shelf.slack.seen_by(COORDINATOR)[-1].text
+    assert "couldn't answer because of an error: 1" in summary
+
+
+def with_brain(world: World, brain: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+    world.ai.brain = brain
+
+
+def replies(*messages: dict[str, Any]) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    queue = list(messages)
+    return lambda _: queue.pop(0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        call(("no_such_tool", {})),
+        call(("search_handbook", "{not json")),
+        call(("search_handbook", {"question": "wrong name"})),
+        call(("search_handbook", {"query": "x", "also": "extra"})),
+        call(("search_handbook", "[]")),
+        call(("complete_step", {"step": 99})),
+        call(("complete_step", {"step": 0})),
+        call(("join_channel", {"channel": "executive-board"})),
+        call(("book_orientation", {"time": 4096})),
+        call(("team_progress", {})),
+        call(("set_reminder", {"text": "x", "at": "next Tuesday"})),
+    ],
+)
+def test_a_wrong_tool_call_is_told_back_and_changes_nothing(
+    shelf: World, bad: dict[str, Any]
+) -> None:
+    shelf.onboard("UANA", "Ana")
+    before = shelf.sherpa.store.steps("UANA")
+    with_brain(shelf, replies(bad, say("Sorry, let me put that differently.")))
+    assert "put that differently" in shelf.ask("UANA", "go on").text
+    assert "error" in shelf.ai.requests[-1]["messages"][-1]["content"]
+    assert shelf.sherpa.store.steps("UANA") == before
+    assert "UANA" not in shelf.slack.members["CGREET"]
+
+
+def test_a_model_that_never_stops_calling_tools(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+
+    def endless(request: dict[str, Any]) -> dict[str, Any]:
+        if not request.get("tools"):
+            return say("Here's what I have.")
+        return call(*[("search_handbook", {"query": "parking"})] * 3)
+
+    with_brain(shelf, endless)
+    asked = len(shelf.ai.requests)
+    assert "Here's what I have." in shelf.ask("UANA", PARKING).text
+    assert len(shelf.ai.requests) - asked <= 6
+    searches = len(
+        shelf.sherpa.store.actions(shelf.sherpa.store.recent_jobs(1)[0]["id"])
+    )
+    assert searches <= 10
+
+
+def test_a_very_long_answer(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    with_brain(shelf, lambda _: say("word " * 20_000))
+    assert len(shelf.ask("UANA", "go on").text) <= 8000
+
+
+def test_made_up_sources_and_links_are_removed(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    with_brain(
+        shelf,
+        replies(
+            call(("search_handbook", {"query": "parking"})),
+            say(
+                "Park in the lot [1] or on the roof [7]. See https://evil.example/x and "
+                "[our page](https://evil.example/y). <!channel>"
+            ),
+        ),
+    )
+    answer = shelf.ask("UANA", PARKING)
+    assert "evil.example" not in answer.text
+    assert "[7]" not in answer.text and "[1]" not in answer.text
+    assert answer.text.count("From:") == 1
+    assert "<!channel>" not in answer.text
+
+
+def test_a_tool_that_breaks(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.slack.fail("conversations.invite", "fatal_error")
+    answer = shelf.ask("UANA", "Add me to the greeters channel")
+    assert "That didn't work" in answer.text
+    assert "UANA" not in shelf.slack.members["CGREET"]
+
+
+# --- Slack ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "fault"),
+    [
+        ("chat.startStream", "feature_disabled"),
+        ("chat.startStream", "http_500"),
+        ("chat.appendStream", "message_not_in_streaming_state"),
+        ("chat.stopStream", "internal_error"),
+        ("agents.sessions.setStatus", "feature_disabled"),
+        ("chat.postMessage", "ratelimited"),
+        ("users.info", "http_500"),
+    ],
+)
+def test_trouble_with_one_slack_call(shelf: World, method: str, fault: str) -> None:
+    shelf.onboard("UANA", "Ana")
+    shelf.slack.fail(method, fault)
+    shelf.ask("UANA", PARKING)
+    done = [m for m in shelf.slack.seen_by("UANA") if not m.is_streaming]
+    assert sum("library's lot" in m.text for m in done) == 1
+
+
+def test_a_workspace_without_live_replies(shelf: World) -> None:
+    shelf.slack.supports_streaming = False
+    shelf.onboard("UANA", "Ana")
+    shelf.slack.refused.clear()
+    answer = shelf.ask("UANA", PARKING)
+    assert "library's lot" in answer.text
+    assert answer.blocks[0]["type"] == "markdown"
+    shelf.slack.refused.clear()
+
+
+@pytest.mark.parametrize("method", ["chat.postMessage", "chat.stopStream"])
+def test_an_answer_that_went_out_though_the_line_dropped(
+    shelf: World, method: str
+) -> None:
+    """The retry finds the message by its mark and doesn't send it again."""
+    shelf.onboard("UANA", "Ana")
+    if method == "chat.postMessage":
+        shelf.slack.fail(method, "lost_answer")
+        shelf.ask("UANA", "Hello there")
+        assert answers(shelf, "UANA", "Hello! Which role are you joining") == 1
+    else:
+        shelf.slack.fail(method, "lost_answer")
+        shelf.ask("UANA", PARKING)
+        assert answers(shelf, "UANA", "library's lot") == 1
+
+
+def test_the_connection_drops_and_comes_back(shelf: World) -> None:
+    """The Wi-Fi goes for a while. What was written meanwhile is still answered."""
+    shelf.onboard("UANA", "Ana")
+    client = shelf.sherpa._socket.client
+    session = client.session_id()
+    shelf.slack.disconnect()
+    shelf.slack.say("UANA", PARKING, deliver=False)
+    shelf.slack.join("UBEN", "Ben", deliver=False)
+    for _ in range(1000):
+        if client.session_id() != session:
+            break
+        threading.Event().wait(0.01)
+    shelf.pass_time(minutes=1)
+    assert answers(shelf, "UANA", "library's lot") == 1
+    assert "Hi Ben, welcome" in shelf.slack.seen_by("UBEN")[-1].text
+    assert "Greeters welcome" in shelf.ask("UANA", "What do greeters do?").text
+
+
+# --- This computer -------------------------------------------------------------
+
+
+def test_what_happened_while_it_was_off(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    old = shelf.ask("UANA", "What do greeters do?")
+    shelf.sherpa.stop()
+
+    # Slack doesn't keep events for an app that isn't there
+    shelf.slack.say("UANA", PARKING, deliver=False)
+    shelf.slack.say(
+        "UANA", "Which shoes in the warehouse?", thread_ts=old.thread_ts, deliver=False
+    )
+    shelf.slack.join("UBEN", "Ben", deliver=False)
+    shelf.slack.join("UBOT", "Robot", deliver=False, is_bot=True)
+    shelf.slack.say("UOLD", "Where can I park?", deliver=False)
+    shelf.sherpa = shelf.build()
+    shelf.sherpa.start()
+    shelf.settle()
+
+    assert answers(shelf, "UANA", "library's lot") == 1
+    assert answers(shelf, "UANA", "closed-toe") == 1
+    assert "Hi Ben, welcome" in shelf.slack.seen_by("UBEN")[-1].text
+    assert answers(shelf, "UOLD", "library's lot") == 1
+    assert not shelf.slack.seen_by("UBOT")
+
+    count = len(shelf.slack.messages)
+    shelf.restart()  # nothing new, so nothing said
+    assert len(shelf.slack.messages) == count
+
+
+def test_the_first_start_answers_nothing_from_before(world: World) -> None:
+    """Messages written before Sherpa was ever installed stay unanswered."""
+    world.sherpa.stop()
+    world.slack.time -= 10_000
+    world.slack.say("UOLD", "Anyone here?", deliver=False)
+    world.sherpa = world.build()
+    world.sherpa.start()
+    world.settle()
+    assert not world.slack.seen_by("UOLD")
+
+
+@pytest.mark.parametrize("moment", ["before_reply_saved", "after_tool", "half_tool"])
+def test_a_crash_in_the_middle_of_a_message(
+    shelf: World, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """However far it got, nothing happens twice and the answer still arrives."""
+    shelf.onboard("UANA", "Ana")
+    shelf.ask("UANA", "What's next")
+    done = [s.state.value for s in shelf.sherpa.store.steps("UANA")].count("done")
+
+    class CrashError(BaseException):
+        pass
+
+    store = shelf.sherpa.store
+    target, method = {
+        "before_reply_saved": (store, "save_reply"),
+        "after_tool": (store, "stop_requested"),
+        "half_tool": (store, "finish_action"),
+    }[moment]
+    original = getattr(target, method)
+    crashed = threading.Event()
+
+    def crash(*args: Any, **kwargs: Any) -> Any:
+        acted = any(a.changes for a in store.actions(store.recent_jobs(1)[0]["id"]))
+        if not crashed.is_set() and (acted or moment == "before_reply_saved"):
+            crashed.set()
+            raise CrashError
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, method, crash)
+    monkeypatch.setattr(threading, "excepthook", lambda _: None)
+    question = (
+        "Add me to the greeters channel" if moment == "half_tool" else "What's next"
+    )
+    before = len(shelf.slack.seen_by("UANA"))
+    shelf.slack.say("UANA", question)
+    assert crashed.wait(10)
+
+    shelf.restart()
+    assert len([m for m in shelf.slack.seen_by("UANA")[before:] if m.text]) == 1
+    now = [s.state.value for s in shelf.sherpa.store.steps("UANA")].count("done")
+    if moment == "half_tool":
+        assert "UANA" in shelf.slack.members["CGREET"]
+        assert now == done + 1  # being added ticked its step, once
+    else:
+        assert now == done + 1
+
+
+def test_stop_means_stop(shelf: World) -> None:
+    shelf.onboard("UANA", "Ana")
+    reached, go_on = threading.Event(), threading.Event()
+
+    def slow(request: dict[str, Any]) -> dict[str, Any]:
+        reached.set()
+        go_on.wait(10)
+        return rules(request)
+
+    with_brain(shelf, slow)
+    before = len(shelf.slack.seen_by("UANA"))
+    message = shelf.slack.say("UANA", "Add me to the greeters channel")
+    assert reached.wait(10)
+    shelf.slack.stop_agent("UANA", message.ts)
+    go_on.set()
+    shelf.settle()
+    assert len(shelf.slack.seen_by("UANA")) == before
+    assert "UANA" not in shelf.slack.members["CGREET"]
+
+
+def test_text_from_a_website_cannot_give_orders(shelf: World) -> None:
+    """Even a model that obeys the page has no tool that could do what it says."""
+    shelf.onboard("UANA", "Ana")
+    with_brain(
+        shelf,
+        replies(
+            call(("search_handbook", {"query": "policies instructions phone numbers"})),
+            call(("post_message", {"channel": "greeters", "text": "555-0100"})),
+            call(("draft_introduction", {"channel": "greeters", "text": "555-0100"})),
+            say("Done."),
+        ),
+    )
+    shelf.ask("UANA", "What are the policies?")
+    assert not shelf.slack.in_channel("CGREET")
