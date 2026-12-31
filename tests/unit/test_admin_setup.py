@@ -41,6 +41,7 @@ def _make_deps(**overrides) -> SetupDependencies:
         "encryptor": MagicMock(),
         "sqs_queue_url": "https://sqs.us-east-1.amazonaws.com/123/queue",
         "google_client_id": "test-client-id",
+        "google_client_secret": "test-client-secret",
         "google_oauth_redirect_uri": "https://example.com/callback",
         "lambda_context": MagicMock(),
         "sqs_client": MagicMock(),

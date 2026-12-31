@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gcal.callback import lambda_handler
+from security.oauth_state import sign_state
+
+_STATE_SECRET = "google-client-secret"
+
+
+@pytest.fixture(autouse=True)
+def _app_secrets():
+    with patch(
+        "gcal.callback._get_app_secrets",
+        return_value={"google_client_secret": _STATE_SECRET},
+    ):
+        yield
 
 
 def _make_event(
@@ -18,7 +31,7 @@ def _make_event(
     if code:
         params["code"] = code
     if state:
-        params["state"] = state
+        params["state"] = sign_state({"workspace_id": state}, secret=_STATE_SECRET)
     if error:
         params["error"] = error
     return {
@@ -65,7 +78,6 @@ class TestGoogleOAuthCallback:
             "_store_tokens": patch("gcal.callback._store_tokens"),
             "_set_calendar_enabled": patch("gcal.callback._set_calendar_enabled"),
             "_notify_admin": patch("gcal.callback._notify_admin"),
-            "_enqueue_continuation": patch("gcal.callback._enqueue_continuation"),
         }
 
     # ------------------------------------------------------------------
@@ -79,7 +91,6 @@ class TestGoogleOAuthCallback:
             patches["_store_tokens"],
             patches["_set_calendar_enabled"],
             patches["_notify_admin"],
-            patches["_enqueue_continuation"],
         ):
             result = lambda_handler(_make_event(), {})
 
@@ -93,7 +104,6 @@ class TestGoogleOAuthCallback:
             patches["_store_tokens"] as mock_store,
             patches["_set_calendar_enabled"],
             patches["_notify_admin"],
-            patches["_enqueue_continuation"],
         ):
             lambda_handler(_make_event(), {})
 
@@ -106,7 +116,6 @@ class TestGoogleOAuthCallback:
             patches["_store_tokens"],
             patches["_set_calendar_enabled"] as mock_cal,
             patches["_notify_admin"],
-            patches["_enqueue_continuation"],
         ):
             lambda_handler(_make_event(), {})
 
@@ -119,24 +128,10 @@ class TestGoogleOAuthCallback:
             patches["_store_tokens"],
             patches["_set_calendar_enabled"],
             patches["_notify_admin"] as mock_dm,
-            patches["_enqueue_continuation"],
         ):
             lambda_handler(_make_event(), {})
 
         mock_dm.assert_called_once_with(workspace_id="W123")
-
-    def test_enqueues_sqs_continuation(self):
-        patches = self._patch_all()
-        with (
-            patches["_exchange_code"],
-            patches["_store_tokens"],
-            patches["_set_calendar_enabled"],
-            patches["_notify_admin"],
-            patches["_enqueue_continuation"] as mock_sqs,
-        ):
-            lambda_handler(_make_event(), {})
-
-        mock_sqs.assert_called_once_with(workspace_id="W123")
 
     def test_returns_html_success(self):
         patches = self._patch_all()
@@ -145,7 +140,6 @@ class TestGoogleOAuthCallback:
             patches["_store_tokens"],
             patches["_set_calendar_enabled"],
             patches["_notify_admin"],
-            patches["_enqueue_continuation"],
         ):
             result = lambda_handler(_make_event(), {})
 
@@ -243,26 +237,19 @@ class TestGoogleOAuthCallback:
         assert call_kwargs["channel"] == "U999"
         assert "google calendar connected" in call_kwargs["text"].lower()
 
-    def test_enqueue_continuation_uses_correct_sqs_params(self):
-        """_enqueue_continuation sets MessageGroupId and MessageDeduplicationId correctly."""
-        from gcal.callback import _enqueue_continuation
+    @pytest.mark.parametrize(
+        "state",
+        [
+            "",
+            "W123",  # what the state used to be: anyone could name any workspace
+            sign_state({"workspace_id": "W123"}, secret="someone-else"),
+            sign_state({"workspace_id": "W123"}, secret=_STATE_SECRET, ttl_seconds=-1),
+        ],
+    )
+    def test_only_links_we_made_are_accepted(self, state):
+        event = {"queryStringParameters": {"code": "c", "state": state}}
+        with patch("gcal.callback._exchange_code") as exchange:
+            result = lambda_handler(event, {})
 
-        mock_sqs = MagicMock()
-
-        with (
-            patch("gcal.callback.boto3") as mock_boto3,
-            patch.dict(
-                "os.environ",
-                {"SQS_QUEUE_URL": "https://sqs.us-east-1.amazonaws.com/123/test.fifo"},
-            ),
-        ):
-            mock_boto3.client.return_value = mock_sqs
-            _enqueue_continuation(workspace_id="W123")
-
-        mock_sqs.send_message.assert_called_once()
-        call_kwargs = mock_sqs.send_message.call_args.kwargs
-        assert call_kwargs["MessageGroupId"] == "W123"
-        assert call_kwargs["MessageDeduplicationId"].startswith("gcal-oauth-W123-")
-        body = json.loads(call_kwargs["MessageBody"])
-        assert body["workspace_id"] == "W123"
-        assert body["type"] == "gcal_oauth_complete"
+        assert result["statusCode"] == 400
+        exchange.assert_not_called()

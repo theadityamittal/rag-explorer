@@ -53,6 +53,7 @@ def _make_deps(**kwargs) -> SetupDependencies:
         encryptor=mock_encryptor,
         sqs_queue_url="https://sqs.us-east-1.amazonaws.com/123/queue.fifo",
         google_client_id="gclient123",
+        google_client_secret="gsecret",
         google_oauth_redirect_uri="https://app.example.com/google/oauth/callback",
         lambda_context=mock_lambda_ctx,
         sqs_client=mock_sqs,
@@ -65,6 +66,7 @@ class TestSlackOAuthCreatesSetupRecord:
 
     def test_oauth_callback_creates_setup_state_record(self):
         """Successful Slack OAuth should call save_setup_state with step='awaiting_url'."""
+        from security.oauth_state import sign_state
         from slack import oauth as slack_oauth
 
         token_response = {
@@ -96,14 +98,20 @@ class TestSlackOAuthCreatesSetupRecord:
                 {
                     "DYNAMODB_TABLE_NAME": "sherpa",
                     "KMS_KEY_ID": "arn:aws:kms:us-east-1:123:key/test",
+                    "SLACK_CLIENT_SECRET": "csecret",
                 },
             ),
         ):
             mock_store = MagicMock()
+            mock_store.get_workspace_config.return_value = None
             mock_store_cls.return_value = mock_store
             mock_boto3.resource.return_value.Table.return_value = MagicMock()
 
-            event = {"queryStringParameters": {"code": "oauth_code_abc"}}
+            state = sign_state({"nonce": "n1"}, secret="csecret")
+            event = {
+                "queryStringParameters": {"code": "oauth_code_abc", "state": state},
+                "headers": {"Cookie": "sherpa_install=n1"},
+            }
             response = slack_oauth.lambda_handler(event, context=None)
 
         assert response["statusCode"] == 200

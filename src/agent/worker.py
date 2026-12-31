@@ -315,6 +315,7 @@ def _call_process_setup_message(
         sqs_queue_url=sqs_queue_url,
         google_client_id=google_client_id,
         google_oauth_redirect_uri=google_oauth_redirect_uri,
+        google_client_secret=secrets.get("google_client_secret", ""),
         lambda_context=lambda_context,
         sqs_client=boto3.client("sqs") if sqs_queue_url else None,
         rag_pipeline=_build_rag_pipeline(secrets),
@@ -484,12 +485,15 @@ def _handle_calendar_interaction(
     if action_id in ("calendar_enable", "calendar_relink"):
         secrets = _get_app_secrets()
         google_client_id = secrets.get("google_client_id", "")
+        google_client_secret = secrets.get("google_client_secret", "")
         redirect_uri = secrets.get("google_oauth_redirect_uri", "")
 
-        if not google_client_id or not redirect_uri:
+        if not (google_client_id and google_client_secret and redirect_uri):
             logger.error(
-                "Missing Google OAuth config: client_id=%s redirect_uri=%s",
+                "Missing Google OAuth config: client_id=%s client_secret=%s "
+                "redirect_uri=%s",
                 bool(google_client_id),
+                bool(google_client_secret),
                 bool(redirect_uri),
             )
             slack_client.send_message(
@@ -502,6 +506,7 @@ def _handle_calendar_interaction(
             client_id=google_client_id,
             redirect_uri=redirect_uri,
             workspace_id=workspace_id,
+            state_secret=google_client_secret,
         )
         slack_client.send_message(
             channel=user_id,

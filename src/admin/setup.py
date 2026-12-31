@@ -58,6 +58,7 @@ class SetupDependencies:
     s3_client: Any = None  # boto3 S3 client for manifest storage
     s3_bucket: str = ""
     llm_router: Any = None  # LLMRouter — used for fallback guidance messages
+    google_client_secret: str = ""  # signs the calendar sign-in link
     rag_pipeline: Any = None  # RAGPipeline — saves the website for search_kb
 
 
@@ -494,6 +495,7 @@ def _handle_calendar(
             client_id=deps.google_client_id,
             redirect_uri=deps.google_oauth_redirect_uri,
             workspace_id=state.workspace_id,
+            state_secret=deps.google_client_secret,
         )
         deps.slack_client.send_message(
             channel=state.admin_user_id,

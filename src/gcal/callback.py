@@ -2,8 +2,7 @@
 
 Handles the OAuth2 redirect after an admin authorizes calendar access.
 Exchanges the authorization code for tokens, stores them encrypted,
-updates workspace config, notifies the admin via DM, and enqueues an
-SQS continuation message.
+updates workspace config and notifies the admin via DM.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from slack_sdk import WebClient
 
 from gcal.client import GoogleCalendarClient
 from security.crypto import FieldEncryptor
+from security.oauth_state import InvalidStateError, verify_state
 from slack.client import SlackClient
 from state.dynamo import DynamoStateStore
 
@@ -38,14 +38,23 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if not code:
         return _html_response(400, "Missing authorization code.")
 
-    workspace_id = params.get("state", "")
+    try:
+        state = verify_state(
+            params.get("state", ""), secret=_get_client_secret(_get_app_secrets())
+        )
+    except InvalidStateError as e:
+        logger.warning("Rejected Google OAuth callback: %s", e)
+        return _html_response(
+            400,
+            "This link has expired. Run /sherpa-calendar in Slack to get a new one.",
+        )
+    workspace_id = state["workspace_id"]
 
     try:
         tokens = _exchange_code(code)
         _store_tokens(workspace_id=workspace_id, tokens=tokens)
         _set_calendar_enabled(workspace_id=workspace_id)
         _notify_admin(workspace_id=workspace_id)
-        _enqueue_continuation(workspace_id=workspace_id)
     except Exception:
         logger.exception("Google OAuth callback failed for workspace %s", workspace_id)
         return _html_response(
@@ -65,15 +74,20 @@ def _exchange_code(code: str) -> dict[str, Any]:
         client_id=secrets.get(
             "google_client_id", os.environ.get("GOOGLE_CLIENT_ID", "")
         ),
-        client_secret=secrets.get(
-            "google_client_secret", os.environ.get("GOOGLE_CLIENT_SECRET", "")
-        ),
+        client_secret=_get_client_secret(secrets),
     )
     redirect_uri = secrets.get(
         "google_oauth_redirect_uri", os.environ.get("GOOGLE_OAUTH_REDIRECT_URI", "")
     )
     return cast(
         "dict[str, Any]", client.exchange_code(code=code, redirect_uri=redirect_uri)
+    )
+
+
+def _get_client_secret(secrets: dict[str, Any]) -> str:
+    return str(
+        secrets.get("google_client_secret")
+        or os.environ.get("GOOGLE_CLIENT_SECRET", "")
     )
 
 
@@ -148,29 +162,6 @@ def _notify_admin(*, workspace_id: str) -> None:
     slack_client.send_message(
         channel=config.admin_user_id,
         text="Google Calendar connected successfully!",
-    )
-
-
-def _enqueue_continuation(*, workspace_id: str) -> None:
-    """Enqueue an SQS message to continue the setup flow."""
-    queue_url = os.environ.get("SQS_QUEUE_URL", "")
-    if not queue_url:
-        logger.warning("SQS_QUEUE_URL not set; skipping continuation enqueue")
-        return
-
-    sqs = boto3.client("sqs")
-    timestamp = int(time.time())
-    sqs.send_message(
-        QueueUrl=queue_url,
-        MessageBody=json.dumps(
-            {
-                "type": "gcal_oauth_complete",
-                "workspace_id": workspace_id,
-                "timestamp": timestamp,
-            }
-        ),
-        MessageGroupId=workspace_id,
-        MessageDeduplicationId=f"gcal-oauth-{workspace_id}-{timestamp}",
     )
 
 

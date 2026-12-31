@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 
+import pytest
+
+from security.oauth_state import sign_state
 from slack.oauth import _save_workspace_config, lambda_handler
+from state.models import WorkspaceConfig
+
+
+@pytest.fixture(autouse=True)
+def _slack_app(monkeypatch):
+    monkeypatch.setenv("SLACK_CLIENT_ID", "cid")
+    monkeypatch.setenv("SLACK_CLIENT_SECRET", "csecret")
 
 
 def _make_api_gw_event(code: str = "test_code", error: str | None = None) -> dict:
     params = {"code": code} if code else {}
     if error:
         params["error"] = error
+    params["state"] = sign_state({"nonce": "n1"}, secret="csecret")
     return {
+        "path": "/slack/oauth/callback",
         "queryStringParameters": params,
-        "headers": {},
+        "headers": {"Cookie": "other=1; sherpa_install=n1"},
         "requestContext": {},
     }
 
@@ -82,6 +95,7 @@ class TestSlackOAuthEnhanced:
         self, mock_boto3, mock_store_cls, mock_encryptor_cls, mock_webclient_cls
     ):
         mock_store = MagicMock()
+        mock_store.get_workspace_config.return_value = None
         mock_store_cls.return_value = mock_store
         mock_encryptor_cls.return_value = MagicMock()
         mock_webclient_cls.return_value = MagicMock()
@@ -104,6 +118,7 @@ class TestSlackOAuthEnhanced:
         self, mock_boto3, mock_store_cls, mock_encryptor_cls, mock_webclient_cls
     ):
         mock_store = MagicMock()
+        mock_store.get_workspace_config.return_value = None
         mock_store_cls.return_value = mock_store
         mock_encryptor_cls.return_value = MagicMock()
         mock_webclient_cls.return_value = MagicMock()
@@ -126,6 +141,7 @@ class TestSlackOAuthEnhanced:
         self, mock_boto3, mock_store_cls, mock_encryptor_cls, mock_webclient_cls
     ):
         mock_store = MagicMock()
+        mock_store.get_workspace_config.return_value = None
         mock_store_cls.return_value = mock_store
         mock_encryptor = MagicMock()
         mock_encryptor_cls.return_value = mock_encryptor
@@ -151,6 +167,7 @@ class TestSlackOAuthEnhanced:
         self, mock_boto3, mock_store_cls, mock_encryptor_cls, mock_webclient_cls
     ):
         mock_store = MagicMock()
+        mock_store.get_workspace_config.return_value = None
         mock_store_cls.return_value = mock_store
         mock_encryptor_cls.return_value = MagicMock()
         mock_webclient_cls.return_value = MagicMock()
@@ -175,6 +192,7 @@ class TestSlackOAuthEnhanced:
         self, mock_boto3, mock_store_cls, mock_encryptor_cls, mock_webclient_cls
     ):
         mock_store = MagicMock()
+        mock_store.get_workspace_config.return_value = None
         mock_store_cls.return_value = mock_store
         mock_encryptor = MagicMock()
         mock_encryptor_cls.return_value = mock_encryptor
@@ -189,3 +207,68 @@ class TestSlackOAuthEnhanced:
         assert call_kwargs["channel"] == "U_ADMIN_001"
         assert "Welcome to Sherpa" in call_kwargs["text"]
         assert "company website URL" in call_kwargs["text"]
+
+
+class TestInstallLink:
+    """An install has to start and finish in the same browser."""
+
+    def _start(self) -> tuple[str, str]:
+        result = lambda_handler({"path": "/prod/slack/install"}, {})
+        assert result["statusCode"] == 302
+        query = parse_qs(urlparse(result["headers"]["Location"]).query)
+        assert "channels:join" in query["scope"][0].split(",")
+        cookie = result["headers"]["Set-Cookie"]
+        assert "Secure" in cookie
+        assert "HttpOnly" in cookie
+        return query["state"][0], cookie.split(";")[0]
+
+    def _finish(self, state: str, cookie: str) -> int:
+        event = {
+            "path": "/slack/oauth/callback",
+            "queryStringParameters": {"code": "c", "state": state},
+            "headers": {"cookie": cookie},
+        }
+        with (
+            patch("slack.oauth._exchange_code_for_token", return_value={"ok": True}),
+            patch("slack.oauth._save_workspace_config"),
+        ):
+            return lambda_handler(event, {})["statusCode"]
+
+    def test_the_browser_that_started_can_finish(self):
+        assert self._finish(*self._start()) == 200
+
+    def test_another_browser_cannot(self):
+        state, _ = self._start()
+        _, other_cookie = self._start()
+
+        assert self._finish(state, other_cookie) == 400
+        assert self._finish(state, "") == 400
+
+    def test_a_made_up_state_is_refused(self):
+        _, cookie = self._start()
+
+        assert self._finish("W123", cookie) == 400
+
+
+@patch("slack.oauth.WebClient")
+@patch("slack.oauth.FieldEncryptor")
+@patch("slack.oauth.boto3")
+@patch("slack.oauth.DynamoStateStore")
+def test_installing_again_keeps_the_setup_and_the_calendar(store_cls, *_):
+    store = store_cls.return_value
+    store.get_workspace_config.return_value = WorkspaceConfig(
+        workspace_id="T123", team_name="Acme", bot_user_id="B1", setup_complete=True
+    )
+    store.get_workspace_secrets.return_value = {
+        "bot_token": "old",
+        "google_refresh_token": "r",
+    }
+
+    _save_workspace_config(TestSlackOAuthEnhanced._TOKEN_RESPONSE)
+
+    assert store.save_workspace_secrets.call_args.kwargs["secrets_blob"] == {
+        "bot_token": "xoxb-real-bot-token",
+        "google_refresh_token": "r",
+    }
+    store.save_workspace_config.assert_not_called()
+    store.save_setup_state.assert_not_called()

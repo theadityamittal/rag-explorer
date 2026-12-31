@@ -19,6 +19,7 @@ import pytest
 from agent.tools.calendar_event import CalendarEventTool
 from gcal import callback as gcal_cb
 from gcal.client import GoogleCalendarClient
+from security.oauth_state import sign_state
 from state.models import WorkspaceConfig
 
 # ---------------------------------------------------------------------------
@@ -237,7 +238,7 @@ class TestGcalCallbackLambdaHandler:
             params["error"] = error
         else:
             params["code"] = code
-            params["state"] = workspace_id
+            params["state"] = sign_state({"workspace_id": workspace_id}, secret="gcs")
         return {"queryStringParameters": params}
 
     def test_successful_oauth_callback_stores_tokens_and_notifies_admin(self):
@@ -363,7 +364,11 @@ class TestGcalCallbackLambdaHandler:
         mock_gcal_client.exchange_code.side_effect = RuntimeError("Network error")
 
         with (
-            patch.object(gcal_cb, "_get_app_secrets", return_value={}),
+            patch.object(
+                gcal_cb,
+                "_get_app_secrets",
+                return_value={"google_client_secret": "gcs"},
+            ),
             patch("gcal.callback.GoogleCalendarClient", return_value=mock_gcal_client),
             patch.dict(
                 "os.environ",
@@ -401,7 +406,11 @@ class TestGcalCallbackLambdaHandler:
         mock_slack_inst = MagicMock()
 
         with (
-            patch.object(gcal_cb, "_get_app_secrets", return_value={}),
+            patch.object(
+                gcal_cb,
+                "_get_app_secrets",
+                return_value={"google_client_secret": "gcs"},
+            ),
             patch.object(gcal_cb, "_get_store", return_value=mock_store),
             patch("gcal.callback.GoogleCalendarClient", return_value=mock_gcal_client),
             patch("gcal.callback.FieldEncryptor", return_value=mock_encryptor),

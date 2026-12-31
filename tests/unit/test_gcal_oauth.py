@@ -5,6 +5,7 @@ from __future__ import annotations
 import urllib.parse
 
 from gcal.oauth import build_authorization_url
+from security.oauth_state import verify_state
 
 
 class TestGoogleOAuth:
@@ -19,19 +20,21 @@ class TestGoogleOAuth:
             client_id="test-client-id",
             redirect_uri="https://example.com/callback",
             workspace_id="W123",
+            state_secret="s",
         )
         base, params = self._parse_url(url)
         assert base == "https://accounts.google.com/o/oauth2/v2/auth"
         assert params["client_id"] == "test-client-id"
         assert params["redirect_uri"] == "https://example.com/callback"
         assert params["response_type"] == "code"
-        assert params["state"] == "W123"
+        assert verify_state(params["state"], secret="s")["workspace_id"] == "W123"
 
     def test_build_url_includes_offline_access(self) -> None:
         url = build_authorization_url(
             client_id="test-client-id",
             redirect_uri="https://example.com/callback",
             workspace_id="W123",
+            state_secret="s",
         )
         _, params = self._parse_url(url)
         assert params["access_type"] == "offline"
@@ -41,6 +44,7 @@ class TestGoogleOAuth:
             client_id="test-client-id",
             redirect_uri="https://example.com/callback",
             workspace_id="W123",
+            state_secret="s",
         )
         _, params = self._parse_url(url)
         assert params["prompt"] == "consent"
@@ -50,6 +54,7 @@ class TestGoogleOAuth:
             client_id="test-client-id",
             redirect_uri="https://example.com/callback",
             workspace_id="W123",
+            state_secret="s",
         )
         _, params = self._parse_url(url)
         assert params["scope"] == "https://www.googleapis.com/auth/calendar.events"
