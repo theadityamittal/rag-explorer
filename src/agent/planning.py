@@ -14,7 +14,7 @@ from typing import Any
 
 from state.models import PlanStep, StepStatus
 
-MAX_STEPS = 10
+MAX_STEPS = 8
 
 _CODE_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
