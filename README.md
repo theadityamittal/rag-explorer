@@ -1,350 +1,178 @@
 # Sherpa
 
-**A Slack bot that walks new nonprofit volunteers through onboarding.**
+**A Slack agent that walks new nonprofit volunteers through onboarding.**
 
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI](https://github.com/theadityamittal/sherpa/actions/workflows/ci.yml/badge.svg)](https://github.com/theadityamittal/sherpa/actions)
-![Coverage: 90%+](https://img.shields.io/badge/coverage-90%25%2B-brightgreen.svg)
+[![CI](https://github.com/theadityamittal/sherpa/actions/workflows/ci.yml/badge.svg)](https://github.com/theadityamittal/sherpa/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-The idea: when someone joins the workspace, Sherpa messages them, asks a few questions and builds a plan of 5 to 8 steps. Then it works through the plan with them, answering questions from the organization's own website, adding them to the right channels and booking their orientation meeting.
+When someone joins your Slack workspace, Sherpa says hello, asks which role they're joining, and works through a short plan with them: what you do, what the role involves, the key policies, their team's channel, orientation. It answers from your own website and handbook, and passes what it can't answer to a person.
 
-> **Status, December 30, 2026: repaired, not run live yet.** The full flow works in a test that walks one volunteer from install to a finished plan through the real Lambda code, with simulated AWS and stand-ins for Slack, Pinecone, Google and the model. It hasn't been deployed or tried with real volunteers since the repair. What changed and why is in [the design note](docs/design/core-repair.md).
+Each organization runs its own copy, on a computer that stays on, with an AI model on that same computer or a cloud service of its choice. There's no server to rent and nobody else holds your data.
 
-The first version was a bot I built at [Changing the Present](https://changingthepresent.org), where it cut intern onboarding from about five days to two, across 15 interns. Sherpa is that idea being rebuilt so that any Slack workspace can run it.
+> **Status:** new, and not yet used by real volunteers. It's tested against a stand-in for Slack, described [below](#how-its-tested). Running it in a real workspace is the next step.
 
-## Why I built it
+See what a conversation looks like, with no keys and no Slack:
 
-At Changing the Present, I watched the same onboarding happen differently every time depending on who was running it. New volunteers got inconsistent info, team leads repeated themselves constantly, and nobody knew who'd actually finished orientation. This is my attempt to fix that with a bot.
+```bash
+pip install git+https://github.com/theadityamittal/sherpa
+sherpa demo
+```
 
-## How it's designed to work
+## What it does
+
+**For a volunteer**
+- Builds a plan of 5 to 8 steps for their role, ticks steps off, and changes the plan when they change their mind.
+- Answers questions and names the page each answer came from. If your handbook doesn't say, it says so and offers to ask a coordinator.
+- Adds them to a channel, books orientation and sends a calendar file, drafts an introduction they can post, and sets reminders.
+- Writes in their language.
+
+**For a coordinator**
+- Setup is one form in Slack. Sherpa reads your website and any PDF you send it.
+- Questions Sherpa can't answer arrive with an **Answer** button. You choose whether the answer is kept for everyone.
+- Sherpa checks in, at most twice, with volunteers who go quiet, and sends you a summary every Monday.
+- Ask "who hasn't booked orientation?" and it tells you.
+
+## Set it up
+
+You need a computer that stays on, [Docker](https://docs.docker.com/get-docker/), a Slack workspace where you may add apps, and an AI model: [on the same computer or in the cloud](#choosing-an-ai-model). It takes about half an hour.
+
+**1. Get Sherpa.**
+
+```bash
+git clone https://github.com/theadityamittal/sherpa
+cd sherpa
+cp .env.example .env
+docker compose build
+```
+
+**2. Create the Slack app.** This prints a link that opens Slack with everything filled in. Choose your workspace, then **Create**.
+
+```bash
+docker compose run --rm sherpa link
+```
+
+**3. Copy two Slack tokens into `.env`.** On your new app's page:
+- **Basic Information**, then **App-Level Tokens**, then **Generate Token and Scopes**. Name it anything, add `connections:write`, and copy the token to `SLACK_APP_TOKEN`. It starts with `xapp-`.
+- **Install App**, then **Install to Workspace**. Copy the token to `SLACK_BOT_TOKEN`. It starts with `xoxb-`.
+
+**4. Choose the AI model in `.env`.** For Ollama, name a model you've pulled. For a cloud service, name the service and paste your key. [Which to choose](#choosing-an-ai-model).
+
+**5. Check, then start.**
+
+```bash
+docker compose run --rm sherpa check
+docker compose up -d
+```
+
+**6. In Slack, open Sherpa, go to its Home tab and press Set up.** Anyone who joins the workspace from then on gets a hello. People who are already there are left alone unless they write first.
+
+<details>
+<summary><b>Without Docker</b></summary>
+
+With Python 3.12 or newer, `pip install .` and then `sherpa link`, `sherpa check` and `sherpa run`. The database goes in a folder called `data`.
+
+</details>
+
+<details>
+<summary><b>Looking after it</b></summary>
+
+- **Log:** `docker compose logs -f`
+- **What it did for the last messages, without their text:** `docker compose exec sherpa sherpa trace`
+- **Backups:** made every day inside the data volume, seven kept. Copy them out with `docker compose cp sherpa:/data/backups .`
+- **Update:** `git pull`, `docker compose build`, `docker compose up -d`
+- **If the computer was off:** Sherpa catches up on messages and new members when it's back, up to a week.
+
+</details>
+
+### Choosing an AI model
+
+Sherpa needs a model that can use tools and that admits when it doesn't know. There are two ways to have one:
+
+| | On your own computer, with [Ollama](https://ollama.com) (the default) | A cloud service, with a key |
+|---|---|---|
+| Needs | A computer with plenty of memory. Small models get too much wrong, see the [scores](docs/models.md) | Any computer |
+| Costs | Nothing but electricity | A little for every message |
+| Messages go to | Nobody | That company |
+
+`sherpa check` tries your model on two easy questions and tells you if it's wrong or too slow, so you find out before your volunteers do. If your computer isn't up to it, use a cloud key. Gemini and OpenAI are built in, and so is any service with an OpenAI-style address. [`.env.example`](.env.example) has the lines for each.
+
+For the full test, 48 short situations at a made-up food shelf:
+
+```bash
+docker compose run --rm sherpa eval
+```
+
+A model should pass nine in ten, and every one about safety and about admitting it doesn't know.
+
+<details>
+<summary><b>A backup for when the AI fails</b></summary>
+
+Set `BACKUP_AI_PROVIDER` and its key, and Sherpa can ask a second model when the first is down or too slow. It does nothing until a coordinator ticks the box for it in Sherpa's setup form in Slack, because messages then go to the backup's company. The Home tab always shows where messages go, and the Monday summary counts how many went to the backup.
+
+</details>
+
+<details>
+<summary><b>Other services, through LiteLLM</b></summary>
+
+[LiteLLM](https://github.com/BerriAI/litellm) connects to many more. It's left out of the normal install, because it brings about sixty packages and copies with malware in them were published twice in 2026. Set `WITH_LITELLM=yes`, `AI_PROVIDER=litellm` and a model named LiteLLM's way in `.env`, then build again. This installs one version whose files are checked against known hashes. Without Docker: `pip install --require-hashes -r requirements/litellm.txt`.
+
+</details>
+
+### What happens to people's messages
+
+Messages to Sherpa are stored on your computer for 90 days. With Ollama the AI runs there too, so apart from Slack nobody else sees them. With a cloud service they're sent to that company, so read its terms on how it uses them. Free plans often allow training on what you send. Coordinators see a volunteer's role, progress, bookings, when they last wrote and the questions passed on, but not the conversation. Anyone can write "delete my data" to Sherpa.
+
+## How it works
 
 ```mermaid
 flowchart LR
-    A[Slack] --> B[Handler Lambda]
-    B --> C[SQS FIFO queue]
-    C --> D[Agent Lambda]
-    D --> E[Search: Pinecone]
-    D --> F[Channels: Slack API]
-    D --> G[Meetings: Google Calendar]
-    D --> H[Progress: DynamoDB]
-    D --> A
+    S[Slack] <-->|Socket Mode| L[Listeners]
+    L -->|save, then acknowledge| I[(Inbox)]
+    I --> W[Workers<br/>one message per person at a time]
+    W --> A[Agent loop]
+    A <--> M[AI model<br/>local or cloud]
+    A <--> T[13 tools]
+    T --> D[(SQLite)]
+    T --> S
+    C[Scheduler] -->|reminders, check-ins, summary| I
 ```
 
-1. An admin installs the bot and gives it the organization's website, which it reads and indexes.
-2. A new volunteer joins, and the bot asks about their role and experience.
-3. It writes a plan, then carries out each step with a small set of tools.
-4. If the conversation changes direction, it replans the steps that are left and keeps the finished ones.
+A few decisions worth a look:
 
-## Decisions worth a look
+- **Nothing is lost and nothing happens twice.** Slack wants an answer within three seconds, so an event is saved before it's acknowledged and worked on afterwards. Every tool call that changes something is written down first. If the program dies halfway, the retry finishes from those notes instead of doing it again, and a message whose fate is unknown is looked up in Slack before it's resent.
+- **The model proposes, code decides.** The model picks the tools and writes the words. Code keeps the rules: one step in progress, who may do what, how many places are left. A tool always acts for the person who's writing, so no wording can make it act for someone else.
+- **Every question is looked up before the model speaks.** Small models like to answer from thin air. So code searches the handbook for each message first, and an answer that names no source is sent back once to look again. On one small model this took handbook questions from 0 to 7 of 8 right.
+- **Sources are checked.** The model points to passages by number. Their links are filled in by code, and a web address that wasn't in what the model read is taken out.
+- **Search is plain keyword search.** The model thinks of other words for the same thing, and an empty result really means nothing was found. No second service, and no score to tune.
+- **Any model, one small interface.** The agent knows one method, `reply(messages, tools)`. Each provider is a short class behind it. Ollama gets its own, because its OpenAI-style address can't say how long a prompt may be, and cuts off what doesn't fit without saying so.
+- **One program and one file.** An earlier design ran on six AWS Lambda functions for many workspaces at once. Most of its bugs were in the joins between them. It's still in this repository's history.
 
-- **Slack gives you three seconds to reply.** The first Lambda only checks the request and puts it on a queue. The slow work happens in a second one.
-- **Messages from one person stay in order.** The queue is SQS FIFO, ordered per user, and it drops repeated events.
-- **A runaway agent can't run up the bill.** There's a budget per message, a daily limit per person, a monthly limit per workspace, and a switch that stops the bot when the AWS bill nears $5. The switch doesn't see what Gemini or Pinecone charge; the monthly limit estimates the Gemini part.
-- **Answers come from the organization's own pages.** Every search gets a confidence score from similarity, number of matches, shared keywords and length. Below the mark, the model gets no text to work from and is told to say it doesn't know. The mark itself (0.3) is a starting guess that hasn't been tuned on real questions.
-- **Workspaces never see each other's data.** Each has its own space in the database and the search index, and its tokens are encrypted with KMS.
-- **Two models share the work.** Gemini 2.5 Flash Lite decides which tools to call, and Gemini 3.5 Flash Lite writes the reply.
+The full reasoning, with what can go wrong and what happens then, is in [the design note](docs/design/self-hosted.md).
 
-I estimate it costs about $1 to $3 a month to run.
+To add something Sherpa can do, write one class in [`src/sherpa/agent/tools`](src/sherpa/agent/tools) and give it a case in the evals.
 
-## Built with
-
-Python 3.12, AWS Lambda, SQS FIFO, DynamoDB, KMS, AWS SAM, Google Gemini, Pinecone, Slack API, Google Calendar API, GitHub Actions. CI fails if test coverage drops below 90%.
-
-## Run it yourself
+## How it's tested
 
 ```bash
-# Install
 pip install -e ".[dev]"
-
-# Run tests (TDD, 90%+ coverage enforced)
 pytest
-
-# Lint + format + type check
-ruff check src/ tests/
-ruff format --check src/ tests/
-mypy src/
-
-# Pre-commit (runs all of the above + sam validate)
-pre-commit run --all-files
-
-# SAM build + validate
-sam build
-sam validate --template infra/template.yaml --lint
-
-# Deploy (requires AWS credentials with deploy-policy.json)
-sam deploy
 ```
 
-After a deploy, open the `SlackInstallUrl` output to add the bot to a workspace. The Slack app needs the scopes listed in `src/slack/oauth.py`, including `channels:join`.
+The tests run the real program, with the real Slack library, against [a stand-in Slack](tests/simulator/slack.py) that enforces scopes, required fields and the three second limit, along with a stand-in website and AI service.
 
-The hosted bot isn't ready for new workspaces, so there's no install button for now.
+- **Journeys and features:** a volunteer from hello to finished plan, and each feature on its own.
+- **Things going wrong:** events sent twice or never, Wi-Fi dropping, Slack or the AI failing in every way they document, and the process killed over and over mid-message.
+- **Random months:** made-up workspaces where people join, write, press buttons twice and go quiet while faults are injected. Run more with `SOAK_SEEDS=60 SOAK_DAYS=30 pytest tests/test_soak.py`.
+- **A model in every part:** [`tests/simulator/stage.py`](tests/simulator/stage.py) lets AI agents play both the volunteers and the model behind Sherpa. Two rounds of that found the problems scripted tests can't, like a volunteer's name slipping into an answer saved for everyone.
 
-## Details
+- **Real models:** the [scores](docs/models.md) of each model that has taken the test, and the ones that haven't yet.
 
-<details>
-<summary><b>Architecture</b></summary>
+What none of this shows is whether Slack itself differs from the stand-in. That needs a real workspace.
 
-```
-                         ┌──────────────────────────────┐
-                         │     API Gateway (REST)        │
-                         │  6 routes (Slack + OAuth)     │
-                         └──────┬───────────────┬───────┘
-                                │               │
-                     events/commands        OAuth callbacks
-                                │               │
-                                v               v
-                         ┌────────────┐  ┌────────────┐  ┌────────────┐
-                         │   Slack    │  │Slack OAuth │  │Google OAuth│
-                         │  Handler   │  │  Lambda    │  │  Callback  │
-                         │  Lambda    │  │            │  │  Lambda    │
-                         └─────┬──────┘  └────────────┘  └────────────┘
-                               │
-                    signature verify
-                    CPU filters +
-                    concurrency guard
-                    enqueue to SQS
-                               │
-                               v
-                         ┌────────────┐       ┌────────────┐
-                         │  SQS FIFO  │──────>│  SQS DLQ   │
-                         │  Queue     │       │  (3 fails) │
-                         └─────┬──────┘       └────────────┘
-                               │
-                               v
-┌──────────────────────────────────────────────────────────────────┐
-│                      Agent Worker Lambda                         │
-│                                                                  │
-│  Input Sanitizer + Token Budget Guard (worker middleware)         │
-│                                                                  │
-│  Orchestrator (Plan + ReAct + Tool Calling)                      │
-│      │                                                           │
-│      ├── create_plan ────────────────────────────> DynamoDB      │
-│      ├── search_kb ──────────────────────────────> Pinecone      │
-│      ├── send_message ───────────────────────────> Slack API     │
-│      ├── assign_channel ─────────────────────────> Slack API     │
-│      ├── calendar_event ─────────────────────────> Google Cal    │
-│      └── manage_progress ────────────────────────> DynamoDB      │
-│                                                                  │
-│  LLM Router: 2.5 Flash Lite (reasoning) + 3.5 Flash Lite (gen)   │
-│  Agent Middleware: turn budget, tool validator, output validator  │
-└──────────────────────────────────────────────────────────────────┘
+## Background
 
-Supporting: DynamoDB (state) | S3 (docs) | Secrets Manager | CloudWatch
-Scheduled: Health Check (daily) | Kill Switch (budget SNS)
-```
-
-### Lambda functions
-
-There are six. Each has a single job.
-
-| Lambda | Trigger | What it does |
-|---|---|---|
-| Slack Handler | API Gateway POST | Verifies signature, runs handler middleware, enqueues to SQS |
-| Slack OAuth | API Gateway GET | Starts an install, then exchanges the auth code for a bot token and saves it to DynamoDB |
-| Google OAuth | API Gateway GET | Exchanges the auth code for calendar tokens |
-| Agent Worker | SQS FIFO | Runs worker middleware, processes the message, runs the orchestrator, replies in Slack. Raises on failure, so SQS retries it and then parks it in the dead-letter queue |
-| Kill Switch | SNS (budget alarm) | Throttles API Gateway to zero, sets a DynamoDB flag that stops the bot |
-| Health Check | EventBridge (daily 8am) | Pings the Pinecone index so it doesn't get paused for inactivity |
-
-### Inbound middleware chain
-
-Split between handler (fast, CPU-only) and worker (DynamoDB-heavy) to stay within Slack's 3-second timeout.
-
-**Handler middleware** (runs in Slack Handler Lambda):
-
-| # | Middleware | Cost | On failure |
-|---|---|---|---|
-| 1 | Signature Verification | CPU | Reject (forged request) |
-| 2 | EventType Filter | CPU | Drop (unknown event types/subtypes) |
-| 3 | Bot Filter | CPU | Drop (prevent self-loops + self-ID) |
-| 4 | Empty Filter | CPU | Drop (blank messages, skipped for TEAM_JOIN) |
-| 5 | Concurrency Guard | 1 DynamoDB write | "Still working on your previous message..." |
-
-**Worker middleware** (runs in Agent Worker Lambda after SQS dequeue):
-
-| # | Middleware | Cost | On failure |
-|---|---|---|---|
-| 6 | Input Sanitizer | CPU + conditional write | "I can only help with onboarding questions" (skipped for TEAM_JOIN) |
-| 7 | Token Budget Guard | 2 DynamoDB reads | "Daily/monthly limit reached" |
-
-### Agent orchestration
-
-The agent uses a hybrid approach: Plan + ReAct + Tool Calling.
-
-When someone joins, Sherpa greets them and asks for their role. Once the model knows it, it calls `create_plan`, and a planner prompt turns the conversation into 5 to 8 steps. Code, not the model, numbers the steps, keeps one in progress and stops a replan from touching finished ones.
-
-Each message runs one loop: the reasoning model gets the plan, the last few messages and the tools as schemas, and calls tools until it has what it needs or the message's budget runs out. Tool errors go back to it. Then the second model writes the reply from the results.
-
-Gemini 2.5 Flash Lite handles reasoning ("what should I do next?") and Gemini 3.5 Flash Lite handles generation ("write the response"). Reasoning runs up to three times per message, so it gets the cheaper model.
-
-### Cost protection
-
-Three layers, plus a last resort:
-
-```
-Layer 3: Workspace monthly cap ($5)     <- caps the estimated Gemini bill
-  Layer 2: User daily cap (50 turns)    <- one user can't burn through it
-    Layer 1: Per-turn budget            <- stops runaway agent loops
-
-  + AWS Budget ($5) + Kill Switch       <- stops the bot (AWS spend only)
-```
-
-</details>
-
-<details>
-<summary><b>Tech stack</b></summary>
-
-| Layer | Technology |
-|---|---|
-| Runtime | Python 3.12, AWS Lambda (arm64) |
-| Infrastructure | AWS SAM / CloudFormation, GitHub Actions CI/CD |
-| Queue | SQS FIFO (per-user ordering, event deduplication) |
-| State | DynamoDB (single-table design, TTL policies) |
-| LLM | Google Gemini (2.5 Flash Lite + 3.5 Flash Lite) via OpenAI-compatible SDK |
-| Vector search | Pinecone (namespaces for multi-tenancy) |
-| Storage | S3 (versioned raw HTML archive) |
-| Secrets | AWS Secrets Manager (1 consolidated secret) + KMS |
-| Monitoring | CloudWatch (logs, metrics, alarms) |
-| Slack | slack-sdk, Events API, Block Kit, OAuth2 |
-| Calendar | Google Calendar API, OAuth2 |
-| Testing | pytest, moto, TDD, 90%+ coverage gate |
-| Linting | ruff, mypy, pre-commit hooks |
-
-</details>
-
-<details>
-<summary><b>What it costs to run</b></summary>
-
-| Component | Cost |
-|---|---|
-| Lambda, API Gateway, SQS, DynamoDB, S3, CloudWatch, EventBridge, SNS | $0 (free tier) |
-| Gemini (2.5 Flash Lite + 3.5 Flash Lite) | ~$0.50 - $2.00 |
-| Secrets Manager (1 secret) + KMS | ~$0.50 |
-| Pinecone, Google Calendar API, Slack Platform | $0 (free tiers) |
-| Total | $1 - $3/month |
-
-At 70% of $5 in AWS charges, AWS Budgets fires an SNS alarm and the Kill Switch Lambda throttles API Gateway to zero and sets a flag that makes the bot ignore new messages.
-
-</details>
-
-<details>
-<summary><b>Database design</b></summary>
-
-| pk | sk | What it stores | TTL |
-|---|---|---|---|
-| `WORKSPACE#{id}` | `CONFIG` | Org name, bot_user_id, channel mappings, calendar_enabled | -- |
-| `WORKSPACE#{id}` | `SECRETS` | KMS-encrypted bot token and Google Calendar tokens | -- |
-| `WORKSPACE#{id}` | `SETUP` | Setup state machine step, admin_user_id | 14 days |
-| `WORKSPACE#{id}` | `PLAN#{user_id}` | Active onboarding plan + conversation context | 90 days |
-| `WORKSPACE#{id}` | `COMPLETED#{user_id}` | Completion record (kept forever for audit) | Never |
-| `WORKSPACE#{id}` | `USAGE#{user_id}#{date}` | Per-user daily turn count | 7 days |
-| `WORKSPACE#{id}` | `USAGE#{yyyy-mm}` | Per-workspace monthly estimated cost | 30 days |
-| `WORKSPACE#{id}` | `LOCK#{user_id}` | Processing lock (prevents duplicate work) | 15 seconds |
-| `SYSTEM` | `KILL_SWITCH` | Global kill switch flag | -- |
-| `SECURITY` | `INJECTION#{ts}` | Logged injection attempts | 90 days |
-
-</details>
-
-<details>
-<summary><b>Security</b></summary>
-
-Every request gets its Slack signature verified (HMAC-SHA256). Slack and Google sign-ins carry a signed state that expires, and a Slack install has to finish in the browser that started it. Common prompt injection phrases are caught by regex patterns in the Input Sanitizer middleware, refused and logged to DynamoDB. On the output side, a validator replaces empty replies and cuts very long ones; it doesn't check what a reply says.
-
-Tool calls are checked against a list of allowed names and a limit per message. The bot can only add someone to a channel the admin mapped, and a calendar event only invites the volunteer. Each Lambda function has its own least-privilege IAM role. App secrets live in Secrets Manager (1 consolidated secret); per-workspace bot tokens are KMS-encrypted in DynamoDB. DynamoDB is encrypted at rest.
-
-There's no VPC. Every external service (Slack, Pinecone, Google Calendar) talks over HTTPS with API keys or OAuth. Adding a VPC would mean a NAT Gateway at $32/month just so Lambda can reach the internet, which buys nothing here.
-
-</details>
-
-<details>
-<summary><b>Project structure</b></summary>
-
-```
-sherpa/
-├── src/
-│   ├── config/
-│   │   └── settings.py              # Pydantic Settings, env-based config
-│   ├── slack/
-│   │   ├── handler.py               # Slack Handler Lambda (events + commands + interactions)
-│   │   ├── oauth.py                 # Slack OAuth Lambda
-│   │   ├── models.py                # Frozen dataclasses (SlackEvent, SlackCommand, SQSMessage)
-│   │   ├── signature.py             # HMAC-SHA256 signature verification
-│   │   ├── client.py                # Slack API wrapper
-│   │   ├── commands.py              # Slash command handlers
-│   │   ├── queue.py                # SQS message enqueue (shared by handler and commands)
-│   │   └── blocks.py                # Block Kit message builders
-│   ├── middleware/
-│   │   ├── inbound/                 # Handler: EventTypeFilter, BotFilter, EmptyFilter, ConcurrencyGuard
-│   │   │                            # Worker: InputSanitizer, TokenBudgetGuard
-│   │   └── agent/                   # Per-LLM-call: output validator, tool validator, turn budget
-│   ├── agent/
-│   │   ├── worker.py                # Agent Worker Lambda
-│   │   ├── orchestrator.py          # Plan + ReAct + Tool Calling engine
-│   │   ├── greeting.py              # First message to a new member, and starting over
-│   │   ├── planning.py              # Rules every plan has to follow
-│   │   ├── tools/                   # create_plan, search_kb, send_message, assign_channel, calendar_event, manage_progress
-│   │   └── prompts/                 # System, planner, and responder prompts
-│   ├── rag/
-│   │   ├── pipeline.py              # Scrape -> S3 -> chunk -> embed -> Pinecone
-│   │   ├── vectorstore.py           # Pinecone client (namespaces per workspace)
-│   │   ├── chunker.py               # Document chunking with overlap
-│   │   ├── confidence.py            # 4-factor confidence scoring
-│   │   ├── scraper.py               # Web scraper (robots.txt check not built yet)
-│   │   └── storage.py               # S3 raw HTML + manifest storage
-│   ├── llm/
-│   │   ├── provider.py              # LLM provider interface
-│   │   ├── gemini.py                # Gemini provider, with tool calls
-│   │   ├── router.py                # Model router + cost tracking
-│   │   └── fallback.py              # Fallback chain
-│   ├── state/
-│   │   ├── dynamo.py                # DynamoDB single-table operations
-│   │   ├── models.py                # Frozen dataclasses (Plan, Steps, Usage, WorkspaceConfig)
-│   │   └── ttl.py                   # TTL policies (15s locks, 90d plans, permanent completions)
-│   ├── security/
-│   │   ├── crypto.py                # KMS field-level encryption (bot tokens)
-│   │   └── oauth_state.py           # Signed state for the Slack and Google sign-ins
-│   ├── gcal/
-│   │   ├── callback.py              # Google OAuth Callback Lambda
-│   │   ├── client.py                # Google Calendar API client
-│   │   └── oauth.py                 # Google OAuth flow helpers
-│   └── admin/
-│       ├── kill_switch.py           # Kill Switch Lambda (SNS -> disable API Gateway)
-│       ├── kill_switch_check.py     # Kill switch check with local cache
-│       ├── health_check.py          # Pinecone health check Lambda (daily cron)
-│       └── setup.py                 # Workspace setup state machine
-├── tests/
-│   ├── unit/                        # Per-module unit tests
-│   ├── integration/                 # Mocked AWS integration tests
-│   ├── e2e/                         # End-to-end tests (live infrastructure)
-│   └── conftest.py                  # Shared fixtures
-├── infra/
-│   └── template.yaml                # SAM template (AWS resources)
-├── .github/workflows/
-│   ├── ci.yml                       # Orchestrator (calls unit, integration, check, deploy, e2e)
-│   ├── ci-unit.yml                  # Unit tests + coverage gate
-│   ├── ci-integration.yml           # Integration tests
-│   ├── ci-check.yml                 # Lint, format, type check, SAM validate
-│   ├── deploy.yml                   # SAM deploy via OIDC
-│   └── ci-e2e.yml                   # End-to-end tests (post-deploy)
-├── .pre-commit-config.yaml          # ruff, ruff-format, mypy, pytest, sam-validate
-├── samconfig.toml
-└── pyproject.toml
-```
-
-</details>
-
-<details>
-<summary><b>CI/CD</b></summary>
-
-GitHub Actions runs on every push and PR. The orchestrator workflow (`ci.yml`) calls four reusable workflows in parallel: unit tests with coverage gate, integration tests, lint/format/type check with SAM validation. Merges to `main` trigger a SAM deploy via OIDC followed by end-to-end tests, but only if you've set the `DEPLOY_ENABLED` repo variable (so it won't surprise you).
-
-</details>
+The first version was a bot I built at [Changing the Present](https://changingthepresent.org), where onboarding went differently depending on who was running it. It cut intern onboarding from about five days to two, across 15 interns. Sherpa is that idea, rebuilt so any nonprofit can run it.
 
 ## Author
 
-[Aditya Mittal](https://www.adityamittal.live/)
-
-## License
-
-MIT
+[Aditya Mittal](https://www.adityamittal.live/) · MIT license
