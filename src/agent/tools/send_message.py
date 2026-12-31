@@ -52,7 +52,10 @@ class SendMessageTool(AgentTool):
 
     @property
     def description(self) -> str:
-        return "Send a message to the volunteer in Slack."
+        return (
+            "Send the volunteer an extra Slack message. Your reply to them is sent "
+            "for you, so only use this for something that belongs in its own message."
+        )
 
     @property
     def parameters_schema(self) -> dict[str, Any]:

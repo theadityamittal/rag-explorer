@@ -1,4 +1,4 @@
-"""search_kb tool — queries Pinecone for org knowledge."""
+"""search_kb tool — looks things up in the organization's website."""
 
 from __future__ import annotations
 
@@ -8,17 +8,24 @@ from typing import TYPE_CHECKING, Any
 from agent.tools.base import AgentTool, ToolResult
 
 if TYPE_CHECKING:
-    from rag.vectorstore import PineconeVectorStore
+    from rag.pipeline import RAGPipeline
 
 logger = logging.getLogger(__name__)
 
 
 class SearchKBTool(AgentTool):
-    """Search the organization's knowledge base via Pinecone."""
+    """Search the pages saved during setup, and hold back weak matches.
 
-    def __init__(self, *, vectorstore: PineconeVectorStore, namespace: str) -> None:
-        self._vectorstore = vectorstore
-        self._namespace = namespace
+    A result below ``min_confidence`` returns no text at all, so the model has
+    nothing to build a guess on and has to say it doesn't know.
+    """
+
+    def __init__(
+        self, *, pipeline: RAGPipeline, workspace_id: str, min_confidence: float
+    ) -> None:
+        self._pipeline = pipeline
+        self._workspace_id = workspace_id
+        self._min_confidence = min_confidence
 
     @property
     def name(self) -> str:
@@ -44,16 +51,31 @@ class SearchKBTool(AgentTool):
     def execute(self, **kwargs: Any) -> ToolResult:
         query = kwargs.get("query", "")
         try:
-            results = self._vectorstore.search(
-                query=query, namespace=self._namespace, top_k=5
-            )
-            return ToolResult.success(
-                data={
-                    "results": [
-                        {"id": r.id, "score": r.score, "text": r.text} for r in results
-                    ]
-                }
+            found = self._pipeline.query(
+                query=query, workspace_id=self._workspace_id, top_k=5
             )
         except Exception as e:
             logger.exception("search_kb failed for query: %s", query)
             return ToolResult.failure(error=f"Knowledge base search failed: {e}")
+
+        score = found.confidence.score
+        if score < self._min_confidence:
+            logger.info("search_kb: confidence %.2f is too low", score)
+            return ToolResult.success(
+                data={
+                    "answer_found": False,
+                    "confidence": score,
+                    "results": [],
+                    "note": "Nothing on the website answers this. Say you don't know.",
+                }
+            )
+        return ToolResult.success(
+            data={
+                "answer_found": True,
+                "confidence": score,
+                "results": [
+                    {"text": r.text, "source_url": r.metadata.get("source_url", "")}
+                    for r in found.results
+                ],
+            }
+        )

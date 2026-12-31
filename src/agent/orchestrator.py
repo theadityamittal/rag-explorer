@@ -1,31 +1,42 @@
-"""Agent orchestrator — reasoning → tool → generation loop."""
+"""Agent orchestrator — reasoning → tools → generation loop.
+
+One turn answers one message. A cheap model decides which tools to call, using the
+API's own tool calling, until it has what it needs or the turn's budget runs out.
+Then a better model writes the reply.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent.prompts.responder import build_response_prompt
 from agent.prompts.system import build_system_context
+from agent.tools.base import ToolResult
 from llm.provider import ModelRole
 from middleware.agent.output_validator import validate_output
 from middleware.agent.tool_validator import validate_tool_call
 from middleware.agent.turn_budget import TurnBudgetEnforcer, TurnBudgetExceededError
+from state.models import OnboardingPlan, PlanStatus
 
 if TYPE_CHECKING:
     from agent.tools.base import AgentTool
+    from llm.provider import ToolCall
     from llm.router import LLMRouter
     from state.dynamo import DynamoStateStore
-    from state.models import OnboardingPlan
 
 logger = logging.getLogger(__name__)
 
 MAX_REASONING_LOOPS = 5
+MAX_STORED_MESSAGES = 6
 
 
 class Orchestrator:
-    """Runs the reasoning → tool → generation loop for one turn."""
+    """Runs the reasoning → tools → generation loop for one turn."""
 
     def __init__(
         self,
@@ -37,6 +48,9 @@ class Orchestrator:
         user_id: str,
         channel_id: str,
         budget: TurnBudgetEnforcer | None = None,
+        help_contact: str = "",
+        time_zone: str = "UTC",
+        user_name: str = "",
     ) -> None:
         self._router = router
         self._store = state_store
@@ -50,137 +64,191 @@ class Orchestrator:
             max_tool_calls=4,
             max_output_tokens=5000,
         )
+        self._help_contact = help_contact
+        self._time_zone = time_zone
+        self._user_name = user_name
 
     def process_turn(self, *, user_message: str) -> str:
         """Process one user message and return the bot's response text."""
-        plan = self._store.get_plan(
-            workspace_id=self._workspace_id, user_id=self._user_id
-        )
+        try:
+            return self._answer(user_message=user_message)
+        finally:
+            self._count_usage()
 
-        tool_results: list[dict[str, Any]] = []
+    def _answer(self, *, user_message: str) -> str:
+        tool_results, guidance = self._gather(user_message=user_message)
+
+        # Tools may have changed the plan, so the reply is written from a fresh copy
+        plan = self._get_plan()
+        generation = self._router.invoke(
+            role=ModelRole.GENERATION,
+            messages=build_response_prompt(
+                plan=plan,
+                user_message=user_message,
+                tool_results=tool_results,
+                guidance=guidance,
+                help_contact=self._help_contact,
+            ),
+        )
+        self._budget.record_generation_call(output_tokens=generation.output_tokens)
+        response_text = validate_output(generation.text)
+
+        self._remember(plan=plan, user_message=user_message, response=response_text)
+        return str(response_text)
+
+    def _count_usage(self) -> None:
+        """Add this turn to the daily and monthly totals, even if it failed."""
+        try:
+            self._store.increment_usage(
+                workspace_id=self._workspace_id,
+                user_id=self._user_id,
+                output_tokens=self._router.total_output_tokens,
+                tool_calls=self._budget.tool_calls,
+                estimated_cost=self._router.total_cost,
+            )
+        except Exception:
+            logger.exception("Could not record usage for %s", self._user_id)
+
+    def _gather(self, *, user_message: str) -> tuple[list[dict[str, Any]], str]:
+        """Let the reasoning model call tools. Returns their results and its note."""
+        results: list[dict[str, Any]] = []
+        exchange: list[dict[str, Any]] = []  # tool calls and answers so far
 
         try:
-            # Reasoning loop
             for _ in range(MAX_REASONING_LOOPS):
                 self._budget.check_reasoning_budget()
-                messages = build_system_context(plan=plan, user_message=user_message)
+                self._budget.check_token_budget()
 
-                # Append tool results to context if any
-                if tool_results:
-                    tool_ctx = "\n".join(
-                        f"[{tr['tool']}]: {json.dumps(tr['data'])}"
-                        for tr in tool_results
-                    )
-                    messages.append(
-                        {
-                            "role": "assistant",
-                            "content": f"Tool results:\n{tool_ctx}",
-                        }
-                    )
-
+                plan = self._get_plan()
+                tools = self._tools_for(plan)
+                context = build_system_context(
+                    plan=plan,
+                    user_message=user_message,
+                    calendar_enabled="calendar_event" in tools,
+                    now=self._now(),
+                )
                 reasoning = self._router.invoke(
-                    role=ModelRole.REASONING, messages=messages
+                    role=ModelRole.REASONING,
+                    messages=context + exchange,
+                    tools=[_tool_schema(tool) for tool in tools.values()],
                 )
                 self._budget.record_reasoning_call(
                     output_tokens=reasoning.output_tokens
                 )
 
-                decision = _parse_reasoning(reasoning.text)
+                if not reasoning.tool_calls:
+                    return results, reasoning.text
 
-                if decision["action"] == "respond":
-                    break
-
-                if decision["action"] == "tool_call":
-                    tool_name = decision.get("tool", "")
-                    params = decision.get("params", {})
-
-                    validation = validate_tool_call(
-                        tool_name=tool_name,
-                        params=params,
-                        available_tools=set(self._tools.keys()),
-                    )
-                    if not validation.valid:
-                        logger.warning(
-                            "Invalid tool call: %s — %s",
-                            tool_name,
-                            validation.reason,
-                        )
-                        continue
-
-                    self._budget.check_tool_budget()
-                    tool = self._tools[tool_name]
-                    result = tool.execute(**params)
-                    self._budget.record_tool_call()
-
-                    tool_results.append(
+                exchange.append(
+                    {
+                        "role": "assistant",
+                        "content": reasoning.text or None,
+                        "tool_calls": [c.to_message() for c in reasoning.tool_calls],
+                    }
+                )
+                for call in reasoning.tool_calls:
+                    result = self._run_tool(call, tools)
+                    results.append(
                         {
-                            "tool": tool_name,
+                            "tool": call.name,
                             "ok": result.ok,
                             "data": result.data,
                             "error": result.error,
                         }
                     )
-
-            # Generation phase
-            self._budget.check_generation_budget()
-            gen_messages = build_response_prompt(
-                plan=plan,
-                user_message=user_message,
-                tool_results=tool_results,
-            )
-            generation = self._router.invoke(
-                role=ModelRole.GENERATION, messages=gen_messages
-            )
-            self._budget.record_generation_call(output_tokens=generation.output_tokens)
-
-            response_text = validate_output(generation.text)
-
-            # Update recent messages in plan
-            self._update_context(
-                plan=plan, user_message=user_message, response=response_text
-            )
-
-            return str(response_text)
-
+                    exchange.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": json.dumps(
+                                result.data if result.ok else {"error": result.error},
+                                ensure_ascii=False,
+                            ),
+                        }
+                    )
         except TurnBudgetExceededError as e:
-            logger.warning("Turn budget exceeded: %s", e)
-            return (
-                "I've reached my processing limit for this message. "
-                "Here's what I have so far — feel free to send another "
-                "message to continue."
-            )
+            logger.warning("Turn budget reached, answering with what we have: %s", e)
 
-    def _update_context(
-        self,
-        *,
-        plan: OnboardingPlan | None,
-        user_message: str,
-        response: str,
+        return results, ""
+
+    def _run_tool(self, call: ToolCall, tools: dict[str, AgentTool]) -> ToolResult:
+        """Run one tool call. Every problem comes back as a result, for the model."""
+        try:
+            params = json.loads(call.arguments or "{}")
+        except json.JSONDecodeError:
+            return ToolResult.failure(error="The arguments were not valid JSON")
+        if not isinstance(params, dict):
+            return ToolResult.failure(error="The arguments must be a JSON object")
+
+        validation = validate_tool_call(
+            tool_name=call.name, params=params, available_tools=set(tools)
+        )
+        if not validation.valid:
+            return ToolResult.failure(error=validation.reason)
+
+        try:
+            self._budget.check_tool_budget()
+        except TurnBudgetExceededError as e:
+            return ToolResult.failure(error=f"Not run: {e}")
+
+        self._budget.record_tool_call()
+        try:
+            return tools[call.name].execute(**params)
+        except Exception:
+            logger.exception("Tool %s failed", call.name)
+            return ToolResult.failure(error=f"{call.name} failed unexpectedly")
+
+    def _tools_for(self, plan: OnboardingPlan | None) -> dict[str, AgentTool]:
+        """Offer create_plan until there is a plan, and manage_progress after."""
+        hidden = "create_plan" if plan is not None and plan.steps else "manage_progress"
+        return {name: tool for name, tool in self._tools.items() if name != hidden}
+
+    def _get_plan(self) -> OnboardingPlan | None:
+        return self._store.get_plan(
+            workspace_id=self._workspace_id, user_id=self._user_id
+        )
+
+    def _now(self) -> datetime:
+        try:
+            return datetime.now(ZoneInfo(self._time_zone))
+        except (ZoneInfoNotFoundError, ValueError):
+            return datetime.now(UTC)
+
+    def _remember(
+        self, *, plan: OnboardingPlan | None, user_message: str, response: str
     ) -> None:
-        """Append the exchange to recent_messages and save."""
-        if plan is None:
-            return
-
-        from dataclasses import replace
-        from datetime import UTC, datetime
-
-        new_messages = list(plan.recent_messages[-4:]) + [
+        """Save the exchange. Without a plan yet, start an intake record for it."""
+        plan = plan or OnboardingPlan(
+            workspace_id=self._workspace_id,
+            user_id=self._user_id,
+            user_name=self._user_name,
+            role="",
+            status=PlanStatus.INTAKE,
+            version=1,
+            steps=[],
+        )
+        messages = (
+            *plan.recent_messages,
             {"role": "user", "content": user_message},
             {"role": "assistant", "content": response},
-        ]
-        updated = replace(
-            plan,
-            recent_messages=tuple(new_messages),
-            updated_at=datetime.now(UTC),
         )
-        self._store.save_plan(updated)
+        self._store.save_plan(
+            replace(
+                plan,
+                status=plan.status if plan.steps else PlanStatus.INTAKE,
+                recent_messages=messages[-MAX_STORED_MESSAGES:],
+                updated_at=datetime.now(UTC),
+            )
+        )
 
 
-def _parse_reasoning(text: str) -> dict[str, Any]:
-    """Parse reasoning model output as JSON decision."""
-    try:
-        result: dict[str, Any] = json.loads(text)
-        return result
-    except json.JSONDecodeError:
-        logger.debug("Reasoning output not JSON, treating as respond: %s", text[:100])
-        return {"action": "respond", "reasoning": text}
+def _tool_schema(tool: AgentTool) -> dict[str, Any]:
+    """Describe a tool in the chat completions API's format."""
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters_schema,
+        },
+    }

@@ -10,7 +10,7 @@ from typing import Any
 import boto3
 from slack_sdk import WebClient
 
-from slack.client import SlackClient
+from slack.client import SlackClient, SlackUser
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -340,9 +340,9 @@ def _create_orchestrator(
     slack_client: SlackClient,
 ) -> Any:
     """Wire up the orchestrator with all dependencies."""
-    logger.debug("_create_orchestrator: importing dependencies")
     from agent.orchestrator import Orchestrator
     from agent.tools.assign_channel import AssignChannelTool
+    from agent.tools.create_plan import CreatePlanTool
     from agent.tools.manage_progress import ManageProgressTool
     from agent.tools.search_kb import SearchKBTool
     from agent.tools.send_message import SendMessageTool
@@ -350,51 +350,28 @@ def _create_orchestrator(
     from llm.gemini import GeminiProvider
     from llm.router import LLMRouter
     from middleware.agent.turn_budget import TurnBudgetEnforcer
-    from rag.vectorstore import PineconeVectorStore
 
-    logger.debug("_create_orchestrator: imports complete, loading settings")
     settings = get_settings()
-    logger.debug(
-        "_create_orchestrator: settings loaded — table=%s, pinecone_index=%s, region=%s",
-        settings.dynamodb_table_name,
-        settings.pinecone_index_name,
-        settings.aws_region,
-    )
-
-    state_store = _get_state_store()
-    logger.debug("_create_orchestrator: DynamoDB state store ready")
-
     secrets = _get_app_secrets()
-    provider = GeminiProvider(api_key=secrets["gemini_api_key"])
+    state_store = _get_state_store()
+    config = state_store.get_workspace_config(workspace_id=workspace_id)
+    user = _get_user(slack_client, user_id)
+
     router = LLMRouter(
-        provider=provider,
+        provider=GeminiProvider(api_key=secrets["gemini_api_key"]),
         reasoning_model_id=settings.reasoning_model_id,
         generation_model_id=settings.generation_model_id,
     )
-    logger.debug(
-        "_create_orchestrator: LLM router ready — reasoning=%s, generation=%s",
-        settings.reasoning_model_id,
-        settings.generation_model_id,
-    )
-
-    logger.debug("_create_orchestrator: Slack client received")
-
-    pinecone_key = secrets["pinecone_api_key"]
-    logger.debug(
-        "_create_orchestrator: initializing PineconeVectorStore index=%s",
-        settings.pinecone_index_name,
-    )
-    vectorstore = PineconeVectorStore(
-        api_key=pinecone_key, index_name=settings.pinecone_index_name
-    )
-    logger.debug("_create_orchestrator: Pinecone vectorstore ready")
 
     tools: dict[str, Any] = {
-        "search_kb": SearchKBTool(vectorstore=vectorstore, namespace=workspace_id),
+        "search_kb": SearchKBTool(
+            pipeline=_build_rag_pipeline(secrets),
+            workspace_id=workspace_id,
+            min_confidence=settings.min_confidence,
+        ),
         "send_message": SendMessageTool(
             slack_client=slack_client, channel_id=channel_id
         ),
-        "assign_channel": AssignChannelTool(slack_client=slack_client, user_id=user_id),
         "manage_progress": ManageProgressTool(
             state_store=state_store,
             workspace_id=workspace_id,
@@ -403,42 +380,36 @@ def _create_orchestrator(
         ),
     }
 
-    # Conditionally register calendar tool based on workspace config
-    workspace_config = state_store.get_workspace_config(workspace_id=workspace_id)
-    if workspace_config and workspace_config.calendar_enabled:
+    # The rest depends on what the admin set up
+    if config and config.channel_mapping:
+        tools["assign_channel"] = AssignChannelTool(
+            slack_client=slack_client,
+            user_id=user_id,
+            channels=dict(config.channel_mapping),
+        )
+    if config and config.calendar_enabled:
         from agent.tools.calendar_event import CalendarEventTool
         from gcal.client import GoogleCalendarClient
         from security.crypto import FieldEncryptor
 
-        google_client_id = secrets.get("google_client_id", "")
-        google_client_secret = secrets.get("google_client_secret", "")
-        kms_key_id = os.environ.get("KMS_KEY_ID", "")
-
-        gcal_client = GoogleCalendarClient(
-            client_id=google_client_id, client_secret=google_client_secret
-        )
-        encryptor = FieldEncryptor(kms_key_id=kms_key_id)
         tools["calendar_event"] = CalendarEventTool(
-            gcal_client=gcal_client,
-            encryptor=encryptor,
+            gcal_client=GoogleCalendarClient(
+                client_id=secrets.get("google_client_id", ""),
+                client_secret=secrets.get("google_client_secret", ""),
+            ),
+            encryptor=FieldEncryptor(kms_key_id=os.environ.get("KMS_KEY_ID", "")),
             state_store=state_store,
             workspace_id=workspace_id,
+            attendee_email=user.email,
+            time_zone=user.time_zone,
         )
-        logger.debug("CalendarEventTool registered (calendar_enabled=True)")
-    else:
-        logger.debug("CalendarEventTool skipped (calendar_enabled=False)")
-
-    logger.debug(
-        "_create_orchestrator: %d tools registered: %s", len(tools), list(tools.keys())
+    tools["create_plan"] = CreatePlanTool(
+        state_store=state_store,
+        router=router,
+        workspace_id=workspace_id,
+        user_id=user_id,
+        step_tools=set(tools) & {"search_kb", "assign_channel", "calendar_event"},
     )
-
-    budget = TurnBudgetEnforcer(
-        max_reasoning_calls=settings.max_reasoning_calls_per_turn,
-        max_generation_calls=settings.max_generation_calls_per_turn,
-        max_tool_calls=settings.max_tool_calls_per_turn,
-        max_output_tokens=settings.max_total_output_tokens_per_turn,
-    )
-    logger.debug("_create_orchestrator: budget enforcer ready")
 
     return Orchestrator(
         router=router,
@@ -447,8 +418,27 @@ def _create_orchestrator(
         workspace_id=workspace_id,
         user_id=user_id,
         channel_id=channel_id,
-        budget=budget,
+        budget=TurnBudgetEnforcer(
+            max_reasoning_calls=settings.max_reasoning_calls_per_turn,
+            max_generation_calls=settings.max_generation_calls_per_turn,
+            max_tool_calls=settings.max_tool_calls_per_turn,
+            max_output_tokens=settings.max_total_output_tokens_per_turn,
+        ),
+        help_contact=f"<@{config.admin_user_id}>"
+        if config and config.admin_user_id
+        else "",
+        time_zone=user.time_zone,
+        user_name=user.name,
     )
+
+
+def _get_user(slack_client: SlackClient, user_id: str) -> SlackUser:
+    """Read the volunteer's profile. The conversation works without it."""
+    try:
+        return slack_client.get_user(user_id=user_id)
+    except Exception:
+        logger.exception("Could not read the profile of %s", user_id)
+        return SlackUser()
 
 
 def _handle_calendar_interaction(

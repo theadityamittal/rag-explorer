@@ -27,6 +27,11 @@ class TurnBudgetEnforcer:
         self._tool_calls = 0
         self._output_tokens = 0
 
+    @property
+    def tool_calls(self) -> int:
+        """How many tools have run this turn."""
+        return self._tool_calls
+
     def record_reasoning_call(self, *, output_tokens: int) -> None:
         self._reasoning_calls += 1
         self._output_tokens += output_tokens
