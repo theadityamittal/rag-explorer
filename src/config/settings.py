@@ -45,7 +45,7 @@ class Settings(BaseSettings):
         default="gemini-2.5-flash-lite", alias="REASONING_MODEL_ID"
     )
     generation_model_id: str = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.5-flash-lite",
         alias="GENERATION_MODEL_ID",
     )
 

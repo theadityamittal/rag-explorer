@@ -110,3 +110,54 @@ class TestGeminiProvider:
         provider.invoke(messages=[{"role": "user", "content": "b"}], model_id="m")
 
         mock_openai_cls.assert_called_once()
+
+    @patch("llm.gemini.OpenAI")
+    def test_tool_calls_round_trip_with_their_signature(self, mock_openai_cls):
+        """Parsed with the real SDK types: extra fields must survive the trip."""
+        from openai.types.chat import ChatCompletion
+
+        from llm.gemini import GeminiProvider
+
+        call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "search_kb", "arguments": '{"query": "hours"}'},
+            "extra_content": {"google": {"thought_signature": "sig"}},
+        }
+        completion = ChatCompletion.model_validate(
+            {
+                "id": "c1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "m",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [call],
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+        )
+        create = mock_openai_cls.return_value.chat.completions.create
+        create.return_value = completion
+        tools = [{"type": "function", "function": {"name": "search_kb"}}]
+
+        result = GeminiProvider(api_key="k").invoke(
+            messages=[], model_id="m", tools=tools
+        )
+
+        assert create.call_args[1]["tools"] == tools
+        assert result.text == ""
+        assert result.tool_calls[0].name == "search_kb"
+        assert result.tool_calls[0].arguments == '{"query": "hours"}'
+        assert result.tool_calls[0].to_message() == call

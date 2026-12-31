@@ -147,3 +147,18 @@ class TestLLMRouter:
 
         assert reasoning_max == 1000
         assert generation_max == 2000
+
+    def test_unlisted_model_still_counts_toward_the_monthly_cap(self):
+        provider = MagicMock()
+        provider.invoke.return_value = LLMResponse(
+            text="hi", input_tokens=1_000_000, output_tokens=0, model_id="new-model"
+        )
+        router = LLMRouter(
+            provider=provider,
+            reasoning_model_id="new-model",
+            generation_model_id="new-model",
+        )
+
+        router.invoke(role=ModelRole.REASONING, messages=[])
+
+        assert router.total_cost > 0
