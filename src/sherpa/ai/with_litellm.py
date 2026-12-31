@@ -14,6 +14,21 @@ from sherpa.ai.model import AIError, Reply, for_model
 from sherpa.ai.openai_format import read_response
 
 
+def load() -> Any:
+    # Use the price list it came with instead of fetching one at every start
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    try:
+        import litellm  # type: ignore[import-not-found,unused-ignore]
+    except ImportError as e:
+        raise AIError(
+            "LiteLLM isn't installed. Run: "
+            "pip install --require-hashes -r requirements/litellm.txt"
+        ) from e
+    litellm.telemetry = False
+    litellm.suppress_debug_info = True
+    return litellm
+
+
 class WithLiteLLM:
     def __init__(
         self,
@@ -25,19 +40,8 @@ class WithLiteLLM:
         timeout: float,
         think: str = "",
     ) -> None:
-        # Use the price list it came with instead of fetching one at every start
-        os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-        try:
-            import litellm  # type: ignore[import-not-found,unused-ignore]
-        except ImportError as e:
-            raise AIError(
-                "LiteLLM isn't installed. Run: "
-                "pip install --require-hashes -r requirements/litellm.txt"
-            ) from e
-        litellm.telemetry = False
-        litellm.suppress_debug_info = True
         self.name = name
-        self._completion = litellm.completion
+        self._completion = load().completion
         self._options: dict[str, Any] = {
             "model": model,
             "api_key": api_key or None,

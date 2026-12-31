@@ -82,7 +82,7 @@ class Agent:
 
         # Look the message up before the model says a word. Small models often answer
         # from thin air rather than search, and for large ones it saves a round
-        found = first_look(turn, store.search(text, limit=FIRST_LOOK))
+        found = first_look(turn, turn.find(text, limit=FIRST_LOOK))
 
         # A retry after something was changed finishes the reply and changes no more
         earlier = store.actions(turn.job_id)

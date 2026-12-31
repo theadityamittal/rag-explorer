@@ -26,6 +26,7 @@ from sherpa.knowledge.passages import Block, split
 from sherpa.knowledge.pdf import MAX_BYTES, UnreadableError, read_pdf
 from sherpa.knowledge.website import WebPage, WebsiteError, read_website
 from sherpa.models import Job, OrganizationSetup, Person, PersonState, StepAbout
+from sherpa.places import BACKUP, SEARCH, VECTORS, HeldError
 from sherpa.report import MAX_CHECK_INS, is_quiet, weekly_summary
 from sherpa.slack import views
 from sherpa.store import SYSTEM
@@ -35,7 +36,8 @@ if TYPE_CHECKING:
 
     from sherpa.agent.loop import Agent
     from sherpa.ai.model import Model
-    from sherpa.ai.providers import Choice
+    from sherpa.places import Places
+    from sherpa.search import Search
     from sherpa.settings import Settings
     from sherpa.slack.client import Slack
     from sherpa.store import Store
@@ -59,6 +61,10 @@ NOT_SET_UP = (
     "I'll write to you as soon as I'm ready."
 )
 DAILY_LIMIT = "That's as much as I can answer today. Please write again tomorrow."
+HELD = (
+    "I'm paused until a coordinator here allows a change in which AI I use. I've kept "
+    "your message and will answer it then."
+)
 CARRY_ON = "Let's carry on with my onboarding."
 
 # Plain phrases that do what a button on the Home tab does
@@ -81,9 +87,9 @@ class Services:
     slack: Slack
     agent: Agent
     model: Model
+    places: Places
+    search: Search
     now: Callable[[], datetime]
-    ai: Choice | None = None  # what the model is, for people to see
-    backup_ai: Choice | None = None
     read_site: Callable[..., list[WebPage]] = field(default=read_website)
 
 
@@ -144,6 +150,7 @@ class Jobs:
                 store=self._store,
                 slack=self._slack,
                 now=self._s.now,
+                search=self._s.search,
                 thread_ts=thread_ts,
                 is_coordinator=is_coordinator,
             )
@@ -168,12 +175,15 @@ class Jobs:
             store=self._store,
             slack=self._slack,
             now=self._s.now,
+            search=self._s.search,
             thread_ts=thread_ts,
             is_private=False,
         )
         self._answer(job, turn, message)
 
     def _answer(self, job: Job, turn: Turn, message: str) -> None:
+        if self._s.places.is_held():
+            raise HeldError
         channel, thread_ts = job.payload["channel"], job.payload["thread_ts"]
         live = self._slack.reply(channel=channel, thread_ts=thread_ts, key=job.key)
         live.start()
@@ -280,6 +290,18 @@ class Jobs:
         return (
             self._store.answered_today(user_id) >= limits.messages_per_person_per_day
             or self._store.answered_today() >= limits.messages_per_day
+        )
+
+    def while_held(self, job: Job) -> None:
+        """Their message is kept, and answered once a coordinator allows the AI."""
+        if job.kind not in ("message", "mention"):
+            return
+        channel, thread_ts = job.payload["channel"], job.payload["thread_ts"]
+        self._slack.post_once(
+            key=f"held:{channel}:{thread_ts}:{job.user_id}:{self._s.now():%Y-%m-%d}",
+            channel=channel,
+            thread_ts=thread_ts,
+            text=HELD,
         )
 
     def after_failure(self, job: Job) -> None:
@@ -498,7 +520,9 @@ class Jobs:
             key=f"job:{job.key}",
             channel=self._slack.open_dm(job.payload["to"]),
             text=weekly_summary(
-                self._store, now=self._s.now(), backup=self._s.backup_ai
+                self._store,
+                now=self._s.now(),
+                backup=next((u for u in self._s.places.uses if u.name == BACKUP), None),
             ),
         )
 
@@ -526,6 +550,65 @@ class Jobs:
             ),
         )
 
+    # --- Which companies get what ----------------------------------------------
+
+    def look_at_places(self) -> None:
+        """Ask a coordinator about each company that's new."""
+        if not self._store.setup().done:
+            return  # the setup form asks
+        for place in self._s.places.waiting():
+            self._store.add_job(
+                key=f"place:{place}",
+                user_id=SYSTEM,
+                kind="ask_place",
+                payload={"place": place},
+            )
+
+    def do_ask_place(self, job: Job) -> None:
+        place = job.payload["place"]
+        waiting = self._s.places.waiting().get(place)
+        if not waiting:
+            return
+        self._slack.post_once(
+            key=f"job:{job.key}",
+            channel=self._slack.open_dm(self._store.setup().coordinator_id),
+            text=f"May I send what people write to {place}?",
+            blocks=views.new_place(place, waiting, is_held=self._s.places.is_held()),
+        )
+
+    def allow_place(self, place: str) -> None:
+        self._s.places.allow(place)
+        self._store.release_jobs()
+
+    # --- Search by meaning -----------------------------------------------------
+
+    def look_at_search(self) -> None:
+        if self._s.search.needs_filling():
+            self._add_fill(0)
+
+    def _add_fill(self, part: int) -> None:
+        self._store.add_job(
+            key=f"fill:{self._s.now():%Y-%m-%dT%H:%M}:{part}",
+            user_id=SYSTEM,
+            kind="fill_search",
+            payload={"part": part},
+        )
+
+    def do_fill_search(self, job: Job) -> None:
+        """Make vectors for new passages, a part at a time so others get their turn."""
+        if self._s.search.fill():
+            self._add_fill(job.payload["part"] + 1)
+
+    def _search_in_words(self) -> str:
+        names = {u.name: u for u in self._s.places.uses}
+        if SEARCH not in names:
+            return "by words"
+        if self._s.search.is_by_meaning():
+            store = names[VECTORS].what.capitalize() if VECTORS in names else ""
+            return "by meaning and words" + (f", with {store}" if store else "")
+        problem = self._store.get("search_problem", "")
+        return "by words" + (f", because of this: {problem}" if problem else " for now")
+
     # --- Coordinators ----------------------------------------------------------
 
     def do_setup(self, job: Job) -> None:
@@ -552,13 +635,16 @@ class Jobs:
             channels=tuple(channels),
             check_ins="check_ins" in form["options"],
             weekly_summary="weekly_summary" in form["options"],
-            backup_ai="backup_ai" in form["options"],
             done=True,
         )
         with self._store.transaction():
             self._store.save_setup(setup)
             if not old.done:
                 self._store.set("set_up_at", self._s.now().isoformat())
+                # The form said where messages go. A backup is asked about by itself
+                self._s.places.allow(
+                    *(u.goes_to for u in self._s.places.uses if u.name != BACKUP)
+                )
             self._save_slots(job, form)
             if setup.website and setup.website != old.website:
                 self._store.add_job(
@@ -647,6 +733,7 @@ class Jobs:
             store=self._store,
             slack=self._slack,
             now=self._s.now,
+            search=self._s.search,
         )
 
     def do_slot_cancelled(self, job: Job) -> None:
@@ -799,8 +886,9 @@ class Jobs:
                 booking=self._store.booking(user_id),
                 is_coordinator=self.is_coordinator(user_id),
                 sources=[dict(s) for s in self._store.sources()],
-                ai=self._s.ai,
-                backup_ai=self._s.backup_ai,
+                uses=self._s.places.uses,
+                waiting=self._s.places.waiting(),
+                search=self._search_in_words(),
             ),
         )
 

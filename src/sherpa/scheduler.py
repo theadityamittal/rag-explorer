@@ -193,6 +193,10 @@ class Scheduler:
         self._store.back_up(self._backup_dir / f"sherpa-{today}.db")
         for old in sorted(self._backup_dir.glob("sherpa-*.db"))[:-KEEP_BACKUPS]:
             old.unlink()
+        week_ago = f"{self._now() - timedelta(days=KEEP_BACKUPS):%Y-%m-%d}"
+        for old in self._backup_dir.glob("before-update-*.db"):
+            if old.stem[-10:] < week_ago:
+                old.unlink()
         self._store.set("cleaned_on", today)
 
     def _zone_of(self, user_id: str) -> str:

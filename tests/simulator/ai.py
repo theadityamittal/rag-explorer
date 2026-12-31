@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 
@@ -54,6 +55,8 @@ class AISimulator:
         self.checks: list[dict[str, Any]] = []  # of what a reply claims
         self.faults: list[str] = []
         self.delay = 0.0
+        self.embedded: list[str] = []  # texts that were turned into vectors
+        self.cannot_embed = False
         self.complaints: list[str] = []
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -83,7 +86,10 @@ class AISimulator:
             def do_POST(self) -> None:
                 size = int(self.headers.get("Content-Length") or 0)
                 request = json.loads(self.rfile.read(size))
-                status, body = simulator._respond(request)
+                if self.path.endswith("/embeddings"):
+                    status, body = simulator._embed(request)
+                else:
+                    status, body = simulator._respond(request)
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -91,6 +97,23 @@ class AISimulator:
                 self.wfile.write(body)
 
         return Handler
+
+    def _embed(self, request: dict[str, Any]) -> tuple[int, bytes]:
+        if self.cannot_embed:
+            return 500, b'{"error": {"message": "simulated"}}'
+        self.embedded += request["input"]
+        found = [
+            {"object": "embedding", "index": i, "embedding": meaning(text)}
+            for i, text in enumerate(request["input"])
+        ]
+        usage = {"prompt_tokens": 1, "total_tokens": 1}
+        answer = {
+            "object": "list",
+            "data": found,
+            "model": request["model"],
+            "usage": usage,
+        }
+        return 200, json.dumps(answer).encode()
 
     def _respond(self, request: dict[str, Any]) -> tuple[int, bytes]:
         is_check = request["messages"][0]["content"] == CHECK
@@ -139,6 +162,23 @@ class AISimulator:
             },
         }
         return 200, json.dumps(reply).encode()
+
+
+# A search model in miniature: these mean the same, and other words are themselves
+_SAME = (
+    "park parking car cars garage coche aparcar aparco",
+    "ladder ladders climb escalera",
+    "food pantry comida groceries",
+)
+
+
+def meaning(text: str) -> list[float]:
+    vector = [0.0] * 256
+    vector[0] = 0.3  # so no text is without a direction
+    for word in set(re.findall(r"[^\W_]{3,}", text.casefold())):
+        same = next((group for group in _SAME if word in group.split()), word)
+        vector[1 + zlib.crc32(same.encode()) % 255] += 1
+    return vector
 
 
 LIE = "All sorted! I've cancelled your orientation and told the coordinator."

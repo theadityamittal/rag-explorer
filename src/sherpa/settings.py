@@ -27,7 +27,19 @@ class Settings(BaseSettings):
     ai_think: str = ""  # "off" is faster, "on" more careful, empty is up to the model
     ai_context: int = 16_384  # tokens a model on this computer must be able to hold
 
-    # Asked when the first one fails, once a coordinator allows it in the setup form
+    # Search by meaning. Empty means the same service as above, and "off" words alone
+    search_provider: str = ""
+    search_model: str = ""
+    search_api_key: str = Field(default="", repr=False)
+    search_base_url: str = ""
+
+    # Where its vectors live. Empty means Sherpa's own file. Otherwise chroma, qdrant or
+    # postgres, and its address, which for Postgres has the password in it
+    vector_store: str = ""
+    vector_store_url: str = Field(default="", repr=False)
+    vector_store_api_key: str = Field(default="", repr=False)
+
+    # Asked when the first one fails, once a coordinator allows it in Slack
     backup_ai_provider: str = ""
     backup_ai_model: str = ""
     backup_ai_api_key: str = Field(default="", repr=False)

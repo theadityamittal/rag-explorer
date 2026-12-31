@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from sherpa.models import OrganizationSetup, Passage, Person
+    from sherpa.search import Search
     from sherpa.slack.client import Slack
     from sherpa.store import Store
 
@@ -53,11 +54,16 @@ class Turn:
     store: Store
     slack: Slack
     now: Callable[[], datetime]
+    search: Search
     thread_ts: str = ""
     is_private: bool = True  # a direct message, not a channel
     is_coordinator: bool = False
     passages: dict[int, Passage] = field(default_factory=dict)
     warned: set[str] = field(default_factory=set)  # tools that sent the model back
+
+    def find(self, query: str, limit: int = 6) -> list[Passage]:
+        """Look in what Sherpa has read."""
+        return self.search.find(query, limit)
 
     def cite(self, passage: Passage) -> int:
         """Give a passage a number the model can point to."""

@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any
 
 from sherpa.clock import spoken
 from sherpa.models import StepState
+from sherpa.places import AI, BACKUP, HERE, SEARCH, VECTORS
 
 if TYPE_CHECKING:
-    from sherpa.ai.providers import Choice
+    from collections.abc import Collection, Sequence
+
     from sherpa.models import (
         Channel,
         OrganizationSetup,
@@ -18,6 +20,7 @@ if TYPE_CHECKING:
         Slot,
         Step,
     )
+    from sherpa.places import Use
 
 Block = dict[str, Any]
 
@@ -174,6 +177,46 @@ def check_in(message: str, carry_on: str, stop: str) -> list[Block]:
     ]
 
 
+_GETS = {
+    AI: "what people write to me, and what I know about them",
+    BACKUP: "the same, but only when the first AI fails",
+    SEARCH: "your handbook and people's questions",
+    VECTORS: "numbers made from your handbook and people's questions, not the words",
+}
+
+
+def _allow(place: str) -> Block:
+    return _button(
+        f"Allow {place}"[:75],
+        "allow_place",
+        value=place,
+        style="primary",
+        confirm=(
+            f"Allow {place}?"[:100],
+            "It then gets what's described here. To take that back, whoever runs me "
+            "has to change the settings.",
+            "Allow",
+        ),
+    )
+
+
+def new_place(place: str, waiting: Sequence[Use], *, is_held: bool) -> list[Block]:
+    """Ask a coordinator about a company that nothing has gone to so far."""
+    gets = "\n".join(f"• {u.name} ({escape(u.what)}): {_GETS[u.name]}" for u in waiting)
+    return [
+        text(
+            f"Whoever runs me has changed the settings. {escape(place)} would now get:\n"
+            f"{gets}"
+        ),
+        text(
+            "Until you allow it, I keep people's messages and don't answer them."
+            if is_held
+            else "Until you allow it, I carry on without it."
+        ),
+        _actions(_allow(place)),
+    ]
+
+
 def one_button(message: str, label: str, action: str) -> list[Block]:
     """A message with one button, for when the Home tab isn't at hand."""
     confirms = {
@@ -197,8 +240,9 @@ def home(
     booking: Slot | None,
     is_coordinator: bool,
     sources: list[dict[str, Any]],
-    ai: Choice | None = None,
-    backup_ai: Choice | None = None,
+    uses: Sequence[Use] = (),
+    waiting: Collection[str] = (),
+    search: str = "",
     notice: str = "",
 ) -> dict[str, Any]:
     """Each person's Home tab: their plan, and the controls if they're a coordinator."""
@@ -206,7 +250,7 @@ def home(
     if notice:
         blocks += [text(notice), {"type": "divider"}]
     if is_coordinator:
-        blocks += _home_for_coordinator(setup, sources, ai, backup_ai)
+        blocks += _home_for_coordinator(setup, sources, uses, waiting, search)
     elif not setup.done:
         blocks.append(
             text("I'm not set up yet. A workspace admin can do that from this tab.")
@@ -266,8 +310,9 @@ def home(
 def _home_for_coordinator(
     setup: OrganizationSetup,
     sources: list[dict[str, Any]],
-    ai: Choice | None,
-    backup_ai: Choice | None,
+    uses: Sequence[Use],
+    waiting: Collection[str],
+    search: str,
 ) -> list[Block]:
     if not setup.done:
         return [
@@ -290,13 +335,19 @@ def _home_for_coordinator(
         f"*Channels:* {' '.join(f'<#{c.id}>' for c in setup.channels) or 'none'}",
         f"*Questions go to:* <@{setup.coordinator_id}>",
     ]
-    if ai:
-        facts.append(f"*AI:* {escape(ai.model)}, messages go to {escape(ai.goes_to)}")
-    if backup_ai:
-        facts.append(
-            f"*Backup AI:* {escape(backup_ai.model)}, {escape(backup_ai.goes_to)}, "
-            + ("allowed" if setup.backup_ai else "off until you allow it in the setup")
+    if search:
+        facts.append(f"*Searches:* {escape(search)}")
+    facts += [
+        f"*{u.name}:* {escape(u.what.capitalize() if u.name == VECTORS else u.what)}, "
+        + (
+            f"off until you allow {escape(u.goes_to)}"
+            if u.goes_to in waiting
+            else f"on {HERE}"
+            if u.goes_to == HERE
+            else f"at {escape(u.goes_to)}"
         )
+        for u in uses
+    ]
     blocks = [
         _title("Sherpa for coordinators"),
         text("\n".join(facts)),
@@ -305,6 +356,7 @@ def _home_for_coordinator(
             _button("Read the website again", "read_website"),
             _button("Everyone's progress", "show_progress"),
         ),
+        *([_actions(*map(_allow, sorted(waiting)[:5]))] if waiting else []),
     ]
     for source in [*files, *answers][:20]:
         blocks.append(
@@ -351,27 +403,20 @@ def setup_form(
     *,
     suggested_name: str,
     user_id: str,
-    backup_ai: Choice | None = None,
+    uses: Sequence[Use] = (),
 ) -> dict[str, Any]:
     """The setup form, filled in with what's there already."""
     options = {
         "check_ins": "Check in with volunteers who go quiet",
         "weekly_summary": "Send the coordinator a summary every Monday",
     }
-    details: dict[str, str] = {}
-    if backup_ai:
-        options["backup_ai"] = "Use the backup AI when the first one fails"
-        details["backup_ai"] = f"Messages then go to {backup_ai.goes_to}"[:75]
     chosen = [n for n in options if getattr(setup, n)]
 
     def option(name: str) -> Block:
-        chosen: Block = {
+        return {
             "text": {"type": "plain_text", "text": options[name]},
             "value": name,
         }
-        if name in details:
-            chosen["description"] = {"type": "plain_text", "text": details[name]}
-        return chosen
 
     place = slots[0].place if slots else ""
     minutes = slots[0].minutes if slots else 60
@@ -472,6 +517,18 @@ def setup_form(
             | ({"initial_options": [option(n) for n in chosen]} if chosen else {}),
         ),
     ]
+    if uses:
+        places = dict.fromkeys(u.goes_to for u in uses if u.name != BACKUP)
+        blocks.append(
+            _small(
+                f"What people write to me goes to an AI model on {HERE}, not to another "
+                "company."
+                if [*places] == [HERE]
+                else "What people write to me, and your handbook, goes to "
+                f"{escape(' and '.join(p for p in places if p != HERE))}."
+                + ("" if setup.done else " By saving, you allow that.")
+            )
+        )
     return {
         "type": "modal",
         "callback_id": "setup",

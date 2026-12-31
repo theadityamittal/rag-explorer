@@ -16,10 +16,10 @@ from sherpa.ai.model import AIError, Model
 from sherpa.ai.ollama import Ollama
 from sherpa.ai.openai_format import OpenAIFormat
 from sherpa.ai.with_litellm import WithLiteLLM
+from sherpa.places import HERE, Guarded
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
+    from sherpa.places import Places
     from sherpa.settings import Settings
 
 
@@ -70,14 +70,20 @@ class Choice:
     def goes_to(self) -> str:
         if known := PROVIDERS[self.provider].goes_to:
             return known
-        host = urlparse(self.base_url or "").hostname or self.model
-        if host in ("localhost", "127.0.0.1", "::1", "host.docker.internal"):
-            return "this computer"
-        return host
+        return place_of(self.base_url or "") or self.model.split("/")[0]
+
+
+def place_of(address: str) -> str:
+    """Who an address belongs to, in words for people."""
+    host = urlparse(address).hostname or ""
+    # The last two are names that Docker gives this computer and its neighbor
+    if host in ("localhost", "127.0.0.1", "::1", "host.docker.internal", "chroma"):
+        return HERE
+    return host
 
 
 def first_choice(settings: Settings) -> Choice:
-    return _choice(
+    return choice(
         settings.ai_provider,
         settings.ai_model,
         settings.ai_base_url,
@@ -90,7 +96,7 @@ def first_choice(settings: Settings) -> Choice:
 def backup_choice(settings: Settings) -> Choice | None:
     if not settings.backup_ai_provider:
         return None
-    return _choice(
+    return choice(
         settings.backup_ai_provider,
         settings.backup_ai_model,
         settings.backup_ai_base_url,
@@ -100,7 +106,7 @@ def backup_choice(settings: Settings) -> Choice | None:
     )
 
 
-def _choice(
+def choice(
     provider: str,
     model: str,
     base_url: str,
@@ -155,12 +161,20 @@ def connect(choice: Choice, settings: Settings, *, think: str = "") -> Model:
     )
 
 
-def ai_model(
-    settings: Settings, *, backup_allowed: Callable[[], bool] = lambda: False
-) -> Model:
-    """The model in the settings, with its backup if there is one."""
-    first = connect(first_choice(settings), settings, think=settings.ai_think)
-    backup = backup_choice(settings)
+def ai_model(settings: Settings, places: Places | None = None) -> Model:
+    """The model in the settings, with its backup if there is one.
+
+    With ``places``, each is asked only once its company is allowed. Without, as in a
+    test with made-up people, there's no backup.
+    """
+    chosen, backup = first_choice(settings), backup_choice(settings)
+    first = connect(chosen, settings, think=settings.ai_think)
+    if places is None:
+        return first
+    first = Guarded(first, chosen.goes_to, places)
     if backup is None:
         return first
-    return WithBackup(first, connect(backup, settings), is_allowed=backup_allowed)
+    goes_to = backup.goes_to
+    return WithBackup(
+        first, connect(backup, settings), is_allowed=lambda: places.allowed(goes_to)
+    )

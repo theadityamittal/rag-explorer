@@ -12,7 +12,7 @@ from sherpa.clock import spoken, zone
 from sherpa.models import PersonProgress, PersonState, StepAbout, StepState
 
 if TYPE_CHECKING:
-    from sherpa.ai.providers import Choice
+    from sherpa.places import Use
     from sherpa.store import Store
 
 QUIET_AFTER = timedelta(days=3)
@@ -52,7 +52,7 @@ def as_rows(progress: list[PersonProgress], *, now: datetime) -> list[dict[str, 
     return rows
 
 
-def weekly_summary(store: Store, *, now: datetime, backup: Choice | None = None) -> str:
+def weekly_summary(store: Store, *, now: datetime, backup: Use | None = None) -> str:
     """The Monday message."""
     week_ago = now - timedelta(days=7)
     progress = store.progress()
@@ -93,9 +93,9 @@ def weekly_summary(store: Store, *, now: datetime, backup: Choice | None = None)
         lines += [f"    ◦ <@{q.user_id}>: {q.text}" for q in questions[:10]]
     if good or bad:
         lines.append(f"• Answers rated: {good} helpful, {bad} not")
-    if backup and (helped := store.answered_by_since(backup.name, week_ago)):
+    if backup and (helped := store.answered_by_since(backup.by, week_ago)):
         lines.append(
-            f"• The first AI failed, so {backup.model} ({backup.goes_to}) answered "
+            f"• The first AI failed, so {backup.what} ({backup.goes_to}) answered "
             f"{helped} message{'' if helped == 1 else 's'}"
         )
     if failed:

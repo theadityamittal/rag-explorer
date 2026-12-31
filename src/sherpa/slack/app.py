@@ -139,6 +139,21 @@ def build_app(
             store.remove_source(int(body["actions"][0]["value"]))
             jobs.show_home(body["user"]["id"])
 
+    @app.action("allow_place")
+    def on_allow_place(ack: Ack, body: Body) -> None:
+        ack()
+        if not _is_allowed(jobs, body):
+            return
+        place, user_id = body["actions"][0]["value"], body["user"]["id"]
+        jobs.allow_place(place)
+        wake()
+        jobs.show_home(user_id)
+        confirm(
+            key=f"allowed:{place}:{_moment(body)}",
+            channel=slack.open_dm(user_id),
+            text=f"All right, I may now use {place}.",
+        )
+
     @app.action("answer_question")
     def on_answer_question(ack: Ack, body: Body, client: WebClient) -> None:
         ack()
@@ -315,7 +330,7 @@ def _setup_form(services: Services, user_id: str) -> Body:
         store.slots()[: views.MAX_SLOTS],
         suggested_name=store.get("team_name", ""),
         user_id=user_id,
-        backup_ai=services.backup_ai,
+        uses=services.places.uses,
     )
 
 

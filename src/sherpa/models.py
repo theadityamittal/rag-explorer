@@ -149,6 +149,7 @@ class Passage:
     url: str = ""
     page: int | None = None
     kind: str = "website"
+    is_sure: bool = True  # False when it may only be related
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,6 @@ class OrganizationSetup:
     channels: tuple[Channel, ...] = ()
     check_ins: bool = True
     weekly_summary: bool = True
-    backup_ai: bool = False  # may messages go to the backup model?
     done: bool = False
 
     def channel(self, name: str) -> Channel | None:

@@ -168,17 +168,22 @@ def system_prompt(turn: Turn) -> str:
 
 
 def first_look(turn: Turn, found: list[Passage]) -> str:
-    """Passages that share words with the message, looked up before the model starts."""
+    """Passages close to the message, looked up before the model starts."""
     if not found:
         return ""
     lines = "\n\n".join(
         f"[{turn.cite(p)}] From {p.title}"
         + (f", page {p.page}" if p.page else "")
+        + (
+            ""
+            if p.is_sure
+            else ". It may only be related, so use it only if it states the answer"
+        )
         + f":\n{p.text}"
         for p in found
     )
     return (
-        "\n\n## Passages that share words with their message\n"
+        "\n\n## Passages close to their message\n"
         "If one answers them, answer from it and give its number. If none does, look "
         "with search_handbook and other words before you say you don't know.\n\n"
         + lines

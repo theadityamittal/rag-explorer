@@ -6,16 +6,19 @@ together share a transaction: ``with store.transaction(): ...``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import threading
+import uuid
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
+from sherpa.migrate import bring_up_to_date
 from sherpa.models import (
     Action,
     Channel,
@@ -37,9 +40,11 @@ from sherpa.models import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Set as AbstractSet
     from pathlib import Path
 
 SYSTEM = "system"  # owner of jobs that belong to nobody in particular
+RARE = 0.05  # a word is rare when it's in fewer than this part of the passages
 
 _STOP_WORDS = frozenset(
     "a an and any are as at be by can could did do does for from get have how i if in "
@@ -64,7 +69,7 @@ class Store:
         self._now = now
         self._local = threading.local()
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db.executescript(files("sherpa").joinpath("schema.sql").read_text())
+        bring_up_to_date(path, back_up=self._back_up_before_update)
 
     # --- Connections -----------------------------------------------------------
 
@@ -209,6 +214,13 @@ class Store:
             job_id,
         )
 
+    def hold_job(self, job_id: int) -> None:
+        """Keep it for when a coordinator has allowed the AI."""
+        self._run("UPDATE inbox SET status = 'held', tries = 0 WHERE id = ?", job_id)
+
+    def release_jobs(self) -> None:
+        self._run("UPDATE inbox SET status = 'waiting' WHERE status = 'held'")
+
     def recover_jobs(self) -> int:
         """After a crash: whatever was running goes back in the queue."""
         return self._run(
@@ -348,7 +360,7 @@ class Store:
             "SELECT key, channel_id FROM posts WHERE state = 'sending' "
             "AND substr(key, 1, length(?)) = ? AND NOT EXISTS (SELECT 1 FROM inbox "
             "WHERE inbox.key = substr(posts.key, length(?) + 1) "
-            "AND inbox.status IN ('waiting', 'running'))",
+            "AND inbox.status IN ('waiting', 'running', 'held'))",
             start,
             start,
             start,
@@ -425,7 +437,7 @@ class Store:
             # The keys stay, so a message from before isn't found again and answered
             db.execute(
                 "UPDATE inbox SET payload = '{}', reply = NULL, error = NULL, "
-                "status = CASE status WHEN 'waiting' THEN 'stopped' ELSE status END "
+                "status = CASE WHEN status IN ('waiting', 'held') THEN 'stopped' ELSE status END "
                 "WHERE user_id = ? AND id != ?",
                 (user_id, except_job),
             )
@@ -620,8 +632,9 @@ class Store:
             ).lastrowid
             for text, page in passages:
                 passage_id = db.execute(
-                    "INSERT INTO passages (source_id, page, text) VALUES (?, ?, ?)",
-                    (source_id, page, text),
+                    "INSERT INTO passages (source_id, page, text, vector_id) "
+                    "VALUES (?, ?, ?, ?)",
+                    (source_id, page, text, _vector_id(title, text)),
                 ).lastrowid
                 db.execute(
                     "INSERT INTO passages_index (rowid, title, text) VALUES (?, ?, ?)",
@@ -649,29 +662,124 @@ class Store:
 
     def search(self, query: str, limit: int = 6) -> list[Passage]:
         """Passages that share words with the query, the closest first."""
+        return [passage for passage, _ in self.search_scored(query, limit)]
+
+    def search_scored(self, query: str, limit: int) -> list[tuple[Passage, float]]:
+        """The same, each with how well its words fit. Higher is better."""
         words = search_words(query)
         if not words:
             return []
         rows = self._all(
-            "SELECT p.id, p.text, p.page, s.title, s.url, s.kind "
+            "SELECT p.id, p.text, p.page, s.title, s.url, s.kind, "
+            "-bm25(passages_index, 4.0, 1.0) AS score "
             "FROM passages_index i JOIN passages p ON p.id = i.rowid "
             "JOIN sources s ON s.id = p.source_id "
             "WHERE passages_index MATCH ? "
-            "ORDER BY bm25(passages_index, 4.0, 1.0) LIMIT ?",
+            "ORDER BY score DESC LIMIT ?",
             _any_of(words),
             limit,
         )
-        return [
-            Passage(
-                id=r["id"],
-                text=r["text"],
-                title=r["title"],
-                url=r["url"],
-                page=r["page"],
-                kind=r["kind"],
+        return [(_passage(r), r["score"]) for r in rows]
+
+    def with_rare_words(self, query: str) -> AbstractSet[int]:
+        """Passages that share a word with the query that few others have."""
+        total = self._one("SELECT count(*) AS n FROM passages")
+        few = max(1, int((total["n"] if total else 0) * RARE))
+        found = set[int]()
+        for word in search_words(query):
+            rows = self._all(
+                "SELECT rowid FROM passages_index WHERE passages_index MATCH ? LIMIT ?",
+                _any_of([word]),
+                few + 1,
             )
-            for r in rows
-        ]
+            if len(rows) <= few:
+                found.update(r["rowid"] for r in rows)
+        return found
+
+    # --- Vectors, for search by meaning ----------------------------------------
+
+    def own_name(self) -> str:
+        """Tells this Sherpa's vectors from another's in the same database."""
+        with self.transaction():
+            if not self.get("own_name"):
+                self.set("own_name", secrets.token_hex(4))
+        return str(self.get("own_name"))
+
+    def passages_state(self) -> str:
+        """Changes whenever a passage comes or goes."""
+        row = self._one("SELECT max(id) AS last, count(*) AS n FROM passages")
+        assert row
+        return f"{row['last'] or 0} {row['n']}"
+
+    def last_passage(self) -> int:
+        row = self._one("SELECT max(id) AS last FROM passages")
+        return int(row["last"] or 0) if row else 0
+
+    def texts(self) -> dict[str, tuple[str, str]]:
+        """Every passage as (title, text), under the id of its vector."""
+        rows = self._all(
+            "SELECT p.id, p.vector_id, p.text, s.title "
+            "FROM passages p JOIN sources s ON s.id = p.source_id ORDER BY p.id"
+        )
+        found = {}
+        for row in rows:
+            name = row["vector_id"]
+            if not name:  # read before there were vectors
+                name = _vector_id(row["title"], row["text"])
+                self._run(
+                    "UPDATE passages SET vector_id = ? WHERE id = ?", name, row["id"]
+                )
+            found[name] = (row["title"], row["text"])
+        return found
+
+    def passages_of(self, vector_ids: list[str]) -> dict[str, Passage]:
+        """The passage each vector stands for. Those that are gone are left out."""
+        rows = self._all(
+            "SELECT p.id, p.vector_id, p.text, p.page, s.title, s.url, s.kind "
+            "FROM passages p JOIN sources s ON s.id = p.source_id "
+            f"WHERE p.vector_id IN ({_marks(vector_ids)}) ORDER BY p.id DESC",
+            *vector_ids,
+        )
+        return {r["vector_id"]: _passage(r) for r in rows}
+
+    def mark_vectors(self, name: str, up_to: int) -> None:
+        self._run("UPDATE passages SET vector_in = ? WHERE id <= ?", name, up_to)
+
+    def without_vector(self, name: str, passage_ids: list[int]) -> list[int]:
+        rows = self._all(
+            f"SELECT id FROM passages WHERE vector_in != ? AND id IN ({_marks(passage_ids)})",
+            name,
+            *passage_ids,
+        )
+        return [r["id"] for r in rows]
+
+    def vector_ids(self, space: str) -> AbstractSet[str]:
+        return {
+            r["id"] for r in self._all("SELECT id FROM vectors WHERE space = ?", space)
+        }
+
+    def vectors(self, space: str) -> Iterator[tuple[str, bytes]]:
+        for row in self._db.execute(
+            "SELECT id, vector FROM vectors WHERE space = ?", (space,)
+        ):
+            yield row["id"], row["vector"]
+
+    def add_vectors(self, space: str, vectors: dict[str, bytes]) -> None:
+        with self.transaction() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)",
+                [(space, i, v) for i, v in vectors.items()],
+            )
+
+    def delete_vectors(self, space: str, ids: Iterable[str]) -> None:
+        with self.transaction() as db:
+            db.executemany(
+                "DELETE FROM vectors WHERE space = ? AND id = ?",
+                [(space, i) for i in ids],
+            )
+
+    def drop_other_vectors(self, space: str) -> None:
+        self._run("DELETE FROM vectors WHERE space != ?", space)
 
     # --- Questions for a coordinator -------------------------------------------
 
@@ -961,11 +1069,15 @@ class Store:
             )
             month_ago = _text(now - timedelta(days=30))
             db.execute(
-                "DELETE FROM inbox WHERE status NOT IN ('waiting', 'running') "
+                "DELETE FROM inbox WHERE status NOT IN ('waiting', 'running', 'held') "
                 "AND created_at < ?",
                 (month_ago,),
             )
             db.execute("DELETE FROM posts WHERE created_at < ?", (month_ago,))
+
+    def _back_up_before_update(self, version: int) -> None:
+        folder = self._path.parent / "backups"
+        self.back_up(folder / f"before-update-{version}-{self._now():%Y-%m-%d}.db")
 
     def back_up(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -998,6 +1110,26 @@ def _newest(rows: list[sqlite3.Row], max_chars: int) -> list[dict[str, str]]:
             break
         kept.append({"role": row["role"], "content": row["text"]})
     return kept[::-1]
+
+
+def _vector_id(title: str, text: str) -> str:
+    """The same for the same text, in the form of a UUID, which every database takes."""
+    return str(uuid.UUID(hashlib.sha256(f"{title}\0{text}".encode()).hexdigest()[:32]))
+
+
+def _marks(values: list[Any]) -> str:
+    return ", ".join("?" * len(values))
+
+
+def _passage(row: sqlite3.Row) -> Passage:
+    return Passage(
+        id=row["id"],
+        text=row["text"],
+        title=row["title"],
+        url=row["url"],
+        page=row["page"],
+        kind=row["kind"],
+    )
 
 
 def _any_of(words: list[str]) -> str:

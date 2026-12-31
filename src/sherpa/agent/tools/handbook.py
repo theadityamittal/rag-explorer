@@ -11,13 +11,14 @@ from sherpa.personal import has_name, private_words
 from sherpa.slack import views
 
 MAX_OPEN_QUESTIONS = 5
+ONLY_RELATED = "Use this only if it states the answer. Otherwise you don't know."
 
 
 class SearchArguments(Arguments):
     query: str = Field(
-        description="Words to look for. This is a keyword search, so include other "
-        "words for the same thing, like 'parking park car garage lot'. Use the "
-        "language the handbook is in, whatever language the volunteer writes in."
+        description="What to look for, with other words for the same thing, like "
+        "'where to park, parking, car, garage, lot'. Use the language the handbook is "
+        "in, whatever language the volunteer writes in."
     )
 
 
@@ -34,7 +35,7 @@ class SearchHandbook(Tool):
         return True
 
     def run(self, turn: Turn, arguments: SearchArguments) -> dict[str, Any]:
-        found = turn.store.search(arguments.query)
+        found = turn.find(arguments.query)
         if not found:
             return {
                 "passages": [],
@@ -47,10 +48,11 @@ class SearchHandbook(Tool):
                     "number": turn.cite(p),
                     "from": p.title + (f", page {p.page}" if p.page else ""),
                     "text": p.text,
+                    **({} if p.is_sure else {"only_related": ONLY_RELATED}),
                 }
                 for p in found
             ],
-            "note": "These only share words with the search. If none of them answers "
+            "note": "These are the closest there are. If none of them answers "
             "the question, try once with other words. After that, you don't know.",
         }
 

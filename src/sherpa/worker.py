@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from sherpa.agent.loop import StoppedError
+from sherpa.places import HeldError
 
 if TYPE_CHECKING:
     from sherpa.jobs import Jobs
@@ -83,6 +84,9 @@ class Worker:
             return True
         try:
             self._jobs.run(job)
+        except HeldError:
+            self._jobs.while_held(job)
+            self._store.hold_job(job.id)
         except StoppedError:
             self._store.finish_job(job.id, "stopped")
         except Exception as e:

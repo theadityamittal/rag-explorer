@@ -19,8 +19,11 @@ from urllib.parse import quote
 from sherpa.agent.loop import Agent
 from sherpa.ai import AIError, ai_model, backup_choice, first_choice
 from sherpa.ai.providers import connect
+from sherpa.ai.search_models import search_model
 from sherpa.application import Application, web_client
 from sherpa.jobs import Jobs, Services
+from sherpa.places import Places
+from sherpa.search import Search
 from sherpa.settings import Settings
 from sherpa.store import Store, utc_now
 from sherpa.worker import Worker
@@ -54,6 +57,9 @@ def main(arguments: list[str] | None = None) -> int:
     trace.add_argument("count", nargs="?", type=int, default=5)
     evals = commands.add_parser("eval", help="test the AI model on the example cases")
     evals.add_argument("--only", default="", help="run cases whose name has this in it")
+    evals.add_argument(
+        "--search", action="store_true", help="test the search instead, in seconds"
+    )
     evals.add_argument("--out", type=Path, help="save the results as JSON")
     evals.add_argument(
         "--compare", type=Path, nargs="+", help="print saved results as one table"
@@ -80,6 +86,11 @@ def main(arguments: list[str] | None = None) -> int:
             if options.compare:
                 print(compare(options.compare))
                 return 0
+
+            if options.search:
+                from sherpa.evals.searching import run_search_eval
+
+                return run_search_eval(search_model(settings))
 
             return run_evals(
                 ai_model(settings),
@@ -331,6 +342,8 @@ def _terminal(folder: Path, model: Model) -> Any:
         slack=slack,
         agent=Agent(model),
         model=model,
+        places=Places(store, []),
+        search=Search(store),
         now=utc_now,
     )
     worker = Worker(store, Jobs(services))

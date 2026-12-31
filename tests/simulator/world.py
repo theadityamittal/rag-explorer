@@ -39,6 +39,11 @@ class Clock:
         self.moment += timedelta(**units)
 
 
+def elsewhere(ai: AISimulator) -> str:
+    """The same simulator under an address that Sherpa takes for another company's."""
+    return ai.url.replace("127.0.0.1", "127.1")
+
+
 class World:
     """Slack, an AI service, a website and Sherpa, wired together.
 
@@ -46,7 +51,14 @@ class World:
     talks to, and its clock, are different.
     """
 
-    def __init__(self, folder: Path, *, brain: Brain = rules, **settings: Any) -> None:
+    def __init__(
+        self,
+        folder: Path,
+        *,
+        brain: Brain = rules,
+        by_meaning: bool = False,
+        **settings: Any,
+    ) -> None:
         self.clock = Clock()
         self.slack = SlackSimulator()
         self.slack.time = self.clock().timestamp()
@@ -57,11 +69,22 @@ class World:
             slack_bot_token=BOT_TOKEN,
             slack_app_token=APP_TOKEN,
             slack_api_url=self.slack.url,
-            ai_provider="compatible",
-            ai_base_url=self.ai.url,
-            ai_model="simulated",
-            data_dir=folder,
-            **settings,
+            **{
+                "ai_provider": "compatible",
+                "ai_base_url": self.ai.url,
+                "ai_model": "simulated",
+                "data_dir": folder,
+                **(
+                    {
+                        "search_provider": "compatible",
+                        "search_model": "small",
+                        "search_base_url": self.ai.url,
+                    }
+                    if by_meaning
+                    else {}
+                ),
+                **settings,
+            },
         )
         self.slack.add_user(COORDINATOR, "Dana", admin=True)
         self.slack.add_user("UOLD", "Olga")

@@ -27,6 +27,7 @@ from sherpa.agent.loop import Agent
 from sherpa.agent.tools import Turn
 from sherpa.demo import COORDINATOR, SETUP, fill
 from sherpa.models import PersonState, Step, StepAbout
+from sherpa.search import Search
 from sherpa.slack.client import SlackUser
 from sherpa.slack.offline import OfflineSlack
 from sherpa.store import Store
@@ -170,6 +171,7 @@ def _run(model: Model, case: dict[str, Any], store: Store) -> Result:
         store=store,
         slack=slack,
         now=lambda: NOW,
+        search=Search(store),
         is_private=not case.get("in_channel", False),
         is_coordinator=is_coordinator,
     )

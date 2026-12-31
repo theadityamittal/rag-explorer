@@ -32,6 +32,7 @@ dependencies = [
 [project.optional-dependencies]
 # Install it from requirements/litellm.txt, which also checks every file's hash
 litellm = ["litellm==1.108.34"]
+postgres = ["psycopg[binary]>=3.2"]
 dev = [
     "mypy==1.19.1",
     "pre-commit>=3.6.0",
@@ -54,7 +55,7 @@ version = { attr = "sherpa.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-sherpa = ["*.json", "*.sql", "demo/*.md", "evals/*.json"]
+sherpa = ["*.json", "migrations/*.sql", "demo/*.md", "evals/*.json", "knowledge/*.json"]
 
 [tool.ruff]
 line-length = 88

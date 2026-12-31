@@ -133,6 +133,7 @@ def _turn(world: World) -> Any:
         store=store,
         slack=world.sherpa.services.slack,
         now=world.clock,
+        search=world.sherpa.services.search,
     )
 
 

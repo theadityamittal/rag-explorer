@@ -18,7 +18,7 @@ from sherpa.ai.model import UnreadableCallError, for_model, without_thinking
 from sherpa.evals import load_cases, run_case
 from sherpa.settings import Settings
 from tests.simulator.ai import AISimulator, call, rules, say
-from tests.simulator.world import COORDINATOR, World
+from tests.simulator.world import COORDINATOR, World, elsewhere
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -384,7 +384,7 @@ def test_a_coordinator_decides_whether_messages_leave(
         tmp_path,
         backup_ai_provider="compatible",
         backup_ai_model="cloudy",
-        backup_ai_base_url=cloud.url,
+        backup_ai_base_url=elsewhere(cloud),
     ) as world:
         _backup_scene(world, cloud)
 
@@ -392,18 +392,21 @@ def test_a_coordinator_decides_whether_messages_leave(
 def _backup_scene(world: World, cloud: AISimulator) -> None:
     world.set_up()
     home = str(world.slack.open_home(COORDINATOR))
-    assert "cloudy" in home and "off until you allow it" in home
+    assert "cloudy, off until you allow 127.1" in home
+    world.pass_time(minutes=1)
+    asked = world.slack.seen_by(COORDINATOR)[-1]
+    assert "127.1 would now get" in str(asked.blocks)
+    assert "I carry on without it" in str(asked.blocks)
+
     world.ai.fail(*["500"] * 30)
     world.slack.join("UANA", "Ana")
     world.settle()
     assert "something went wrong" in world.ask("UANA", "Hello there").text
     assert not cloud.requests
 
-    world.slack.press(COORDINATOR, "open_setup")
-    form = world.slack.last_view(COORDINATOR)
-    options = [{"value": v} for v in ("check_ins", "weekly_summary", "backup_ai")]
-    world.slack.submit(COORDINATOR, form, {"options": options})
+    world.slack.press(COORDINATOR, "allow_place")
     world.settle()
+    assert "off until" not in str(world.slack.open_home(COORDINATOR))
     world.ai.fail(*["500"] * 30)
     assert "Hello from the backup." in world.ask("UANA", "Hello again").text
     assert world.sherpa.store.recent_jobs(1)[0]["answered_by"] == "compatible/cloudy"

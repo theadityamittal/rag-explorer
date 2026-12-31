@@ -68,7 +68,7 @@ SLACK_FAULTS = [
 @pytest.mark.parametrize("seed", range(FIRST, FIRST + SEEDS))
 def test_weeks_of_random_activity(tmp_path: Path, seed: int) -> None:
     chance = random.Random(seed)
-    with World(tmp_path) as world:
+    with World(tmp_path, by_meaning=seed % 2 == 1) as world:
         world.set_up(capacity=str(chance.randint(1, 3)))
         slack = world.slack
         people: list[str] = []

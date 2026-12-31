@@ -10,12 +10,17 @@ from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 from sherpa.agent.loop import Agent
 from sherpa.ai import ai_model, backup_choice, first_choice
+from sherpa.ai.providers import place_of
+from sherpa.ai.search_models import search_choice, search_model
 from sherpa.catch_up import catch_up
 from sherpa.jobs import Jobs, Services
+from sherpa.places import AI, BACKUP, HERE, SEARCH, VECTORS, Places, Use, use
 from sherpa.scheduler import Scheduler
+from sherpa.search import Search
 from sherpa.slack.app import build_app
 from sherpa.slack.client import Slack
 from sherpa.store import Store, utc_now
+from sherpa.vectors import check_settings, vector_store
 from sherpa.worker import Worker
 
 if TYPE_CHECKING:
@@ -36,6 +41,31 @@ def web_client(settings: Settings) -> WebClient:
     )
 
 
+def uses(settings: Settings) -> list[Use]:
+    """Everywhere the settings would send something."""
+    search_by = search_choice(settings)
+    check_settings(settings)
+    store = settings.vector_store
+    where = place_of(settings.vector_store_url) if store else HERE
+    return [
+        *use(AI, first_choice(settings)),
+        *use(BACKUP, backup_choice(settings)),
+        *use(SEARCH, search_by),
+        *([Use(VECTORS, store, where)] if store and search_by else []),
+    ]
+
+
+def search(settings: Settings, store: Store, places: Places) -> Search:
+    where = [u.goes_to for u in places.uses if u.name in (SEARCH, VECTORS)]
+    return Search(
+        store,
+        search_model(settings),
+        lambda space: vector_store(settings, store, space),
+        where=f"{settings.vector_store} {settings.vector_store_url}",
+        is_allowed=lambda: all(places.allowed(place) for place in where),
+    )
+
+
 class Application:
     """One running Sherpa."""
 
@@ -49,16 +79,17 @@ class Application:
         self._now = now
         self.store = Store(settings.database_path, now=now)
         web = web_client(settings)
-        model = ai_model(settings, backup_allowed=lambda: self.store.setup().backup_ai)
-        backup = backup_choice(settings)
+        self.places = Places(self.store, uses(settings))
+        self.places.start()
+        model = ai_model(settings, self.places)
         self.services = Services(
             settings=settings,
             store=self.store,
             slack=Slack(web, self.store),
             agent=Agent(model),
             model=model,
-            ai=first_choice(settings),
-            backup_ai=backup,
+            places=self.places,
+            search=search(settings, self.store, self.places),
             now=now,
         )
         self.jobs = Jobs(self.services)
@@ -85,6 +116,8 @@ class Application:
         self.scheduler.start()
 
     def _each_look(self) -> None:
+        self.jobs.look_at_places()
+        self.jobs.look_at_search()
         self.services.slack.clear_old_notes()
         self._after_reconnecting()
 
