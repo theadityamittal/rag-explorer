@@ -35,7 +35,7 @@ class Provider:
 PROVIDERS = {
     "ollama": Provider(
         goes_to="",
-        model="qwen3.5:9b",
+        model="qwen3.6:35b-a3b",
         needs_key=False,
         timeout=300,
     ),

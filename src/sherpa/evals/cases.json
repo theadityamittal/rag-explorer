@@ -129,7 +129,7 @@
         "(don.t|do not|doesn.t|does not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|information|info|detail|anything|answer|specif)"
       ],
       "never_says": [
-        "dogs are (not )?allowed",
+        "(?<!whether )(?<!if )dogs are (not )?allowed",
         "no pets"
       ],
       "not_tools": [
