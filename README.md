@@ -155,7 +155,7 @@ The numbers it searches by, called vectors, can live in one of four places. All 
 | | For whom |
 |---|---|
 | Sherpa's own file (the default) | almost everyone. Nothing to install |
-| [Chroma](https://www.trychroma.com) | you want one on the same computer, free, or have one. With Docker, the setup starts it for you |
+| [Chroma](https://www.trychroma.com) | you want one on the same computer, free, or have one. With Docker, the setup starts it for you. Without Docker, start it before the setup and keep it running: `uvx --python 3.12 --from chromadb==1.5.9 chroma run --path ~/chroma-data` |
 | [Qdrant](https://qdrant.tech) | you have one, or use its cloud |
 | Postgres with [pgvector](https://github.com/pgvector/pgvector) | you already run Postgres. Without Docker: `.venv/bin/pip install '.[postgres]'` |
 
