@@ -624,13 +624,16 @@ class TestFailures:
         slack_cls.return_value.send_message.assert_called_once_with(
             channel="C1", text=FAILURE_MESSAGE
         )
-        boto3.client.return_value.change_message_visibility.assert_not_called()
+        # Straight to the DLQ: later messages from the same person wait behind it
+        change = boto3.client.return_value.change_message_visibility
+        assert change.call_args.kwargs["VisibilityTimeout"] == 0
 
     def test_trouble_while_following_up_does_not_hide_the_first_error(
         self, create_orch, boto3, slack_cls, *_
     ):
         boto3.client.return_value.change_message_visibility.side_effect = OSError
-        self._fail(create_orch, attempt=1)
+        slack_cls.return_value.send_message.side_effect = OSError
+        self._fail(create_orch, attempt=MAX_RECEIVE_COUNT)
 
 
 def test_last_try_matches_the_queue_settings():

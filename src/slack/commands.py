@@ -50,7 +50,7 @@ def _handle_status(
         workspace_id=command.workspace_id,
         user_id=command.user_id,
     )
-    if plan is None:
+    if plan is None or not plan.steps:
         return _response("You have no active onboarding plan.")
 
     status_icons = {

@@ -16,6 +16,11 @@ from slack.client import SlackClient, SlackUser
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
+BUTTON_ANSWERS = {
+    "calendar_confirm": "Yes, please book it.",
+    "calendar_skip": "No, skip that for now.",
+}
+
 # Must match maxReceiveCount in infra/template.yaml
 MAX_RECEIVE_COUNT = 3
 RETRY_DELAY_SECONDS = 10
@@ -151,7 +156,6 @@ def _process_record(record: dict[str, Any], context: Any) -> None:
             return
 
         if event_type == EventType.INTERACTION:
-            # The only buttons that outlive setup are the calendar ones
             if action_id in (
                 "calendar_enable",
                 "calendar_skip_setup",
@@ -164,7 +168,9 @@ def _process_record(record: dict[str, Any], context: Any) -> None:
                     slack_client=slack_client,
                     state_store=state_store,
                 )
-            return
+                return
+            # Buttons on an event the bot proposed are answers in a conversation
+            text = BUTTON_ANSWERS.get(action_id or "", "")
 
         if event_type == EventType.TEAM_JOIN:
             greet_new_member(
@@ -203,31 +209,35 @@ def _process_record(record: dict[str, Any], context: Any) -> None:
 
 
 def _after_failure(record: dict[str, Any]) -> None:
-    """Make the retry quick, or tell the volunteer when there won't be one.
+    """Bring the retry forward, and tell the volunteer when it was the last one.
 
-    Without this, the message stays hidden for the queue's full 15 minutes, and
-    so do the volunteer's later ones, because the queue keeps them in order.
+    A failed message otherwise stays hidden for the queue's full 15 minutes, and
+    the volunteer's later messages wait behind it, because the queue keeps them in
+    order. After the last try that includes the wait for the dead-letter queue.
     """
     attempts = int(record.get("attributes", {}).get("ApproximateReceiveCount", 1))
+    is_last = attempts >= MAX_RECEIVE_COUNT
     try:
-        if attempts < MAX_RECEIVE_COUNT:
-            queue_url = os.environ.get("SQS_QUEUE_URL", "")
-            if queue_url and record.get("receiptHandle"):
-                boto3.client("sqs").change_message_visibility(
-                    QueueUrl=queue_url,
-                    ReceiptHandle=record["receiptHandle"],
-                    VisibilityTimeout=RETRY_DELAY_SECONDS * attempts,
-                )
-            return
-
-        message = json.loads(record["body"])
-        if not message["text"].strip():
-            return  # They didn't ask anything, so there is nothing to apologize for
-        SlackClient(
-            web_client=WebClient(token=_get_bot_token(message["workspace_id"]))
-        ).send_message(channel=message["channel_id"], text=FAILURE_MESSAGE)
+        queue_url = os.environ.get("SQS_QUEUE_URL", "")
+        if queue_url and record.get("receiptHandle"):
+            boto3.client("sqs").change_message_visibility(
+                QueueUrl=queue_url,
+                ReceiptHandle=record["receiptHandle"],
+                VisibilityTimeout=0 if is_last else RETRY_DELAY_SECONDS * attempts,
+            )
     except Exception:
-        logger.exception("Could not follow up on the failed message")
+        logger.exception("Could not bring the retry forward")
+
+    if not is_last:
+        return
+    try:
+        message = json.loads(record["body"])
+        if message["text"].strip():
+            SlackClient(
+                web_client=WebClient(token=_get_bot_token(message["workspace_id"]))
+            ).send_message(channel=message["channel_id"], text=FAILURE_MESSAGE)
+    except Exception:
+        logger.exception("Could not tell the volunteer about the failure")
 
 
 def _try_send_ephemeral(
