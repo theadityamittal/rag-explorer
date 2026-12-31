@@ -443,10 +443,10 @@ class TestGcalCallbackTokenRefreshFlow:
 
         mock_store = MagicMock()
         mock_store.get_workspace_secrets.return_value = {
-            "gcal_access_token": "expired_access_token",
-            "gcal_refresh_token": "revoked_refresh_token",
+            "google_access_token": "expired_access_token",
+            "google_refresh_token": "revoked_refresh_token",
             # expired 10 minutes ago — forces a refresh attempt
-            "gcal_token_expires_at": 0,
+            "access_token_expiry": "0",
         }
         mock_encryptor = MagicMock()
 

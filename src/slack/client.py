@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -11,7 +12,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ALREADY_IN_CHANNEL = "already_in_channel"
+_NOT_IN_CHANNEL = "not_in_channel"
 _PAID_ONLY = "paid_only"
+
+
+@dataclass(frozen=True)
+class SlackUser:
+    """What onboarding needs to know about a workspace member."""
+
+    name: str = ""
+    email: str = ""
+    time_zone: str = "UTC"
 
 
 class SlackClient:
@@ -54,24 +65,45 @@ class SlackClient:
         self._client.chat_update(**kwargs)
 
     def invite_to_channel(self, *, channel_id: str, user_id: str) -> bool:
-        """Invite user to channel. Returns True (idempotent on already_in_channel)."""
+        """Invite user to channel. Returns True (idempotent on already_in_channel).
+
+        Slack only lets members invite, so the bot joins the channel first when
+        it has to. That needs the channels:join scope and a public channel.
+        """
         from slack_sdk.errors import SlackApiError
 
-        try:
-            self._client.conversations_invite(channel=channel_id, users=user_id)
-            return True
-        except SlackApiError as e:
-            if _ALREADY_IN_CHANNEL in str(e):
+        for attempt in range(2):
+            try:
+                self._client.conversations_invite(channel=channel_id, users=user_id)
                 return True
-            raise
+            except SlackApiError as e:
+                if _ALREADY_IN_CHANNEL in str(e):
+                    return True
+                if attempt or _NOT_IN_CHANNEL not in str(e):
+                    raise
+                self._client.conversations_join(channel=channel_id)
+        return True
+
+    def open_dm(self, *, user_id: str) -> str:
+        """Open a direct message with a user and return its channel id."""
+        response = self._client.conversations_open(users=user_id)
+        channel_id: str = response["channel"]["id"]
+        return channel_id
+
+    def get_user(self, *, user_id: str) -> SlackUser:
+        """Return the name, email and time zone from a user's profile."""
+        response = self._client.users_info(user=user_id)
+        user = response.get("user") or {}
+        profile = user.get("profile") or {}
+        return SlackUser(
+            name=str(profile.get("first_name") or user.get("real_name") or ""),
+            email=str(profile.get("email") or ""),
+            time_zone=str(user.get("tz") or "UTC"),
+        )
 
     def get_user_email(self, *, user_id: str) -> str | None:
         """Return email from user profile, or None if unavailable."""
-        response = self._client.users_info(user=user_id)
-        user_data = response.get("user") or {}
-        profile: dict[str, Any] = user_data.get("profile", {})
-        email = profile.get("email")
-        return str(email) if email else None
+        return self.get_user(user_id=user_id).email or None
 
     def list_channels(self) -> list[dict[str, Any]]:
         """Return list of public channel dicts."""

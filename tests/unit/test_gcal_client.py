@@ -62,8 +62,26 @@ class TestGoogleCalendarClient:
         }
         body = call_kwargs.kwargs["json"]
         assert body["summary"] == "Team Sync"
-        assert body["start"] == {"dateTime": "2024-01-15T10:00:00Z"}
-        assert body["end"] == {"dateTime": "2024-01-15T11:00:00Z"}
+        # Google refuses a time without an offset unless it's told the zone
+        assert body["start"] == {"dateTime": "2024-01-15T10:00:00Z", "timeZone": "UTC"}
+        assert body["end"] == {"dateTime": "2024-01-15T11:00:00Z", "timeZone": "UTC"}
+
+    @patch("gcal.client.httpx.post")
+    def test_an_event_that_exists_already_counts_as_created(
+        self, mock_post: MagicMock
+    ) -> None:
+        mock_post.return_value = _make_response(409, {"error": "duplicate"})
+
+        result = self.client.create_event(
+            access_token=_ACCESS_TOKEN,
+            summary="Team Sync",
+            start="2024-01-15T10:00:00",
+            end="2024-01-15T11:00:00",
+            event_id="abc123",
+        )
+
+        assert mock_post.call_args.kwargs["json"]["id"] == "abc123"
+        assert result["id"] == "abc123"
 
     @patch("gcal.client.httpx.post")
     def test_create_event_with_attendees(self, mock_post: MagicMock) -> None:

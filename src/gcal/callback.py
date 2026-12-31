@@ -93,7 +93,8 @@ def _store_tokens(*, workspace_id: str, tokens: dict[str, Any]) -> None:
 
     updated = {
         **existing,
-        "google_refresh_token": tokens.get("refresh_token", ""),
+        "google_refresh_token": tokens.get("refresh_token")
+        or existing.get("google_refresh_token", ""),
         "google_access_token": tokens.get("access_token", ""),
         "access_token_expiry": access_token_expiry,
     }

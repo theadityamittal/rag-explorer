@@ -31,6 +31,8 @@ class GoogleCalendarClient:
         end: str,
         attendees: list[str] | None = None,
         description: str = "",
+        time_zone: str = "UTC",
+        event_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a calendar event on the primary calendar.
 
@@ -41,6 +43,9 @@ class GoogleCalendarClient:
             end: ISO 8601 datetime string for event end.
             attendees: Optional list of attendee email addresses.
             description: Optional event description.
+            time_zone: IANA name of the zone that start and end are given in.
+            event_id: Optional id of our own (a-v and 0-9). Creating the same id
+                twice returns the first event, so a retried turn can't book twice.
 
         Returns:
             The created event resource dict from Google Calendar API.
@@ -51,9 +56,11 @@ class GoogleCalendarClient:
         body: dict[str, Any] = {
             "summary": summary,
             "description": description,
-            "start": {"dateTime": start},
-            "end": {"dateTime": end},
+            "start": {"dateTime": start, "timeZone": time_zone},
+            "end": {"dateTime": end, "timeZone": time_zone},
         }
+        if event_id:
+            body["id"] = event_id
         if attendees:
             body["attendees"] = [{"email": email} for email in attendees]
 
@@ -63,6 +70,8 @@ class GoogleCalendarClient:
             headers={"Authorization": f"Bearer {access_token}"},
             json=body,
         )
+        if event_id and response.status_code == httpx.codes.CONFLICT:
+            return {"id": event_id, "summary": summary}
         response.raise_for_status()
         return cast("dict[str, Any]", response.json())
 

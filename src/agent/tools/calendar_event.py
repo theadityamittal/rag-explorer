@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from datetime import datetime, timedelta
@@ -31,11 +32,15 @@ class CalendarEventTool(AgentTool):
         encryptor: FieldEncryptor,
         state_store: DynamoStateStore,
         workspace_id: str,
+        attendee_email: str = "",
+        time_zone: str = "UTC",
     ) -> None:
         self._gcal = gcal_client
         self._encryptor = encryptor
         self._store = state_store
         self._workspace_id = workspace_id
+        self._attendee_email = attendee_email
+        self._time_zone = time_zone
 
     @property
     def name(self) -> str:
@@ -43,7 +48,10 @@ class CalendarEventTool(AgentTool):
 
     @property
     def description(self) -> str:
-        return "Schedule a Google Calendar event (orientation, training, etc.)."
+        return (
+            "Book a Google Calendar event (orientation, training, etc.) and invite "
+            "the volunteer."
+        )
 
     @property
     def parameters_schema(self) -> dict[str, Any]:
@@ -52,12 +60,8 @@ class CalendarEventTool(AgentTool):
             "properties": {
                 "title": {"type": "string", "description": "Event title"},
                 "date": {"type": "string", "description": "Date (YYYY-MM-DD)"},
-                "time": {"type": "string", "description": "Time (HH:MM)"},
+                "time": {"type": "string", "description": "Time (HH:MM), theirs"},
                 "duration_minutes": {"type": "integer", "description": "Duration"},
-                "attendee_email": {
-                    "type": "string",
-                    "description": "Optional attendee",
-                },
             },
             "required": ["title", "date", "time", "duration_minutes"],
         }
@@ -66,16 +70,23 @@ class CalendarEventTool(AgentTool):
         title: str = kwargs.get("title", "")
         date: str = kwargs.get("date", "")
         time_str: str = kwargs.get("time", "")
-        duration_minutes: int = int(kwargs.get("duration_minutes", 30))
-        attendee_email: str | None = kwargs.get("attendee_email")
 
         # Build ISO 8601 start/end datetimes
-        start_dt = datetime.fromisoformat(f"{date}T{time_str}:00")
+        try:
+            duration_minutes = int(kwargs.get("duration_minutes", 30))
+            start_dt = datetime.fromisoformat(f"{date}T{time_str}:00")
+        except (TypeError, ValueError):
+            return ToolResult.failure(
+                error="Use YYYY-MM-DD for the date and HH:MM for the time"
+            )
         end_dt = start_dt + timedelta(minutes=duration_minutes)
         start_iso = start_dt.isoformat()
         end_iso = end_dt.isoformat()
 
-        attendees = [attendee_email] if attendee_email else None
+        attendees = [self._attendee_email] if self._attendee_email else None
+        event_id = hashlib.sha256(
+            f"{self._workspace_id}|{self._attendee_email}|{title}|{start_iso}".encode()
+        ).hexdigest()
 
         # 1. Load workspace secrets
         secrets = self._store.get_workspace_secrets(
@@ -86,9 +97,10 @@ class CalendarEventTool(AgentTool):
                 error="No calendar credentials found for this workspace"
             )
 
-        access_token: str = secrets.get("gcal_access_token", "")
-        refresh_token: str = secrets.get("gcal_refresh_token", "")
-        expires_at: float = float(secrets.get("gcal_token_expires_at", 0))
+        # Same names as gcal.callback saves them under
+        access_token: str = secrets.get("google_access_token", "")
+        refresh_token: str = secrets.get("google_refresh_token", "")
+        expires_at: float = float(secrets.get("access_token_expiry") or 0)
 
         if not access_token or not refresh_token:
             return ToolResult.failure(
@@ -108,8 +120,8 @@ class CalendarEventTool(AgentTool):
 
                 # 3. Persist refreshed tokens
                 updated_secrets = dict(secrets)
-                updated_secrets["gcal_access_token"] = access_token
-                updated_secrets["gcal_token_expires_at"] = expires_at
+                updated_secrets["google_access_token"] = access_token
+                updated_secrets["access_token_expiry"] = str(int(expires_at))
                 self._store.save_workspace_secrets(
                     workspace_id=self._workspace_id,
                     secrets_blob=updated_secrets,
@@ -142,6 +154,8 @@ class CalendarEventTool(AgentTool):
                     start=start_iso,
                     end=end_iso,
                     attendees=attendees,
+                    time_zone=self._time_zone,
+                    event_id=event_id,
                 )
                 logger.info(
                     "calendar_event: created '%s' (id=%s) for workspace=%s",
@@ -155,6 +169,8 @@ class CalendarEventTool(AgentTool):
                         "title": title,
                         "start": start_iso,
                         "end": end_iso,
+                        "time_zone": self._time_zone,
+                        "invited": attendees or [],
                         "html_link": event.get("htmlLink", ""),
                     }
                 )

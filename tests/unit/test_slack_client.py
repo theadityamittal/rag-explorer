@@ -79,6 +79,40 @@ class TestSlackClientNewMethods:
         result = client.invite_to_channel(channel_id="C1", user_id="U1")
         assert result is True
 
+    def test_bot_joins_the_channel_before_it_can_invite(self):
+        from slack_sdk.errors import SlackApiError
+
+        web = MagicMock()
+        web.conversations_invite.side_effect = [
+            SlackApiError(message="not_in_channel", response=MagicMock()),
+            {"ok": True},
+        ]
+
+        assert SlackClient(web_client=web).invite_to_channel(
+            channel_id="C1", user_id="U1"
+        )
+        web.conversations_join.assert_called_once_with(channel="C1")
+
+    def test_get_user_reads_name_and_time_zone(self):
+        web = MagicMock()
+        web.users_info.return_value = {
+            "user": {
+                "tz": "America/Chicago",
+                "real_name": "Jane Doe",
+                "profile": {"first_name": "Jane", "email": "jane@example.com"},
+            }
+        }
+
+        user = SlackClient(web_client=web).get_user(user_id="U1")
+
+        assert (user.name, user.time_zone) == ("Jane", "America/Chicago")
+
+    def test_open_dm_returns_the_channel(self):
+        web = MagicMock()
+        web.conversations_open.return_value = {"channel": {"id": "D1"}}
+
+        assert SlackClient(web_client=web).open_dm(user_id="U1") == "D1"
+
     def test_invite_to_channel_other_error_raises(self):
         from slack_sdk.errors import SlackApiError
 
