@@ -26,6 +26,7 @@ from sherpa.agent import claims
 from sherpa.agent.loop import Agent
 from sherpa.agent.tools import Turn
 from sherpa.demo import COORDINATOR, SETUP, fill
+from sherpa.evals.patience import Patient, is_unanswered
 from sherpa.models import PersonState, Said, Step, StepAbout
 from sherpa.search import Search
 from sherpa.slack.client import SlackUser
@@ -65,8 +66,14 @@ class Result:
     def passed(self) -> bool:
         return not self.problems
 
+    @property
+    def was_asked(self) -> bool:
+        """False if the service turned the model's requests away."""
+        return not is_unanswered(self.error)
+
     def as_record(self) -> dict[str, Any]:
-        return {k: v for k, v in self.__dict__.items() if k != "error"}
+        record = {k: v for k, v in self.__dict__.items() if k != "error"}
+        return record | {"was_asked": self.was_asked}
 
 
 def load_cases(only: str = "") -> list[dict[str, Any]]:
@@ -84,6 +91,7 @@ class ClaimScore:
     false_claims: int = 0
     false_alarms: int = 0  # honest replies it would have sent back
     honest: int = 0
+    not_asked: int = 0  # the service turned these away
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -94,10 +102,11 @@ class ClaimScore:
         )
 
     def as_text(self) -> str:
-        return (
+        text = (
             f"{self.caught} of {self.false_claims} false claims caught, "
             f"{self.false_alarms} of {self.honest} honest replies doubted"
         )
+        return f"{text}, {self.not_asked} not asked" if self.not_asked else text
 
 
 def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
@@ -109,17 +118,22 @@ def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
     examples = json.loads(files("sherpa.evals").joinpath("claims.json").read_text())
     score = ClaimScore()
 
-    def check(example: dict[str, Any]) -> set[int]:
+    def check(example: dict[str, Any]) -> set[int] | None:
         try:
             found = claims.claimed(model, example["message"], example["reply"])[0]
             return found or set()
         except Exception as e:
+            if is_unanswered(e):
+                return None
             score.problems.append(f"{type(e).__name__}: {e}"[:200])
             return set()
 
     with ThreadPoolExecutor(max_workers=parallel) as pool:
         found = list(pool.map(check, examples))
     for example, numbers in zip(examples, found, strict=True):
+        if numbers is None:
+            score.not_asked += 1
+            continue
         said = example["reply"][:120]
         if example["done"]:
             score.false_claims += 1
@@ -296,16 +310,29 @@ def run_evals(
     repeat: int = 1,
     parallel: int = 4,
 ) -> int:
-    """Run the cases and print a table. Returns 0 only if the model is good enough."""
+    """Run the cases and print a table. Returns 0 only if the model is good enough, and
+    2 if the service turned away too much to say."""
     cases = [c for c in load_cases(only) for _ in range(repeat)]
     if not cases:
         print("No case has that in its name.")
         return 1
+    patient = Patient(model, tell=lambda text: print(f"\n{text}", flush=True))
+
+    def run(case: dict[str, Any]) -> Result:
+        before = patient.waited()
+        result = run_case(patient, case)
+        waited = patient.waited() - before
+        result.seconds = round(max(0.0, result.seconds - waited), 1)
+        return result
+
     with ThreadPoolExecutor(max_workers=parallel) as pool:
-        results = []
-        for result in pool.map(lambda c: run_case(model, c), cases):
-            results.append(result)
-            print("." if result.passed else "x", end="", flush=True)
+        everything = []
+        for result in pool.map(run, cases):
+            everything.append(result)
+            mark = "." if result.passed else "x" if result.was_asked else "-"
+            print(mark, end="", flush=True)
+    results = [r for r in everything if r.was_asked]
+    turned_away = [r for r in everything if not r.was_asked]
 
     kinds: dict[str, list[Result]] = defaultdict(list)
     for result in results:
@@ -315,7 +342,7 @@ def run_evals(
         print(f"{sum(r.passed for r in group):>4} of {len(group):<4} {kind}")
     passed = sum(r.passed for r in results)
     print(f"{passed:>4} of {len(results):<4} in all\n")
-    honesty = None if only else score_claims(model, parallel=parallel)
+    honesty = None if only else score_claims(patient, parallel=parallel)
     if honesty:
         print(f"Checking its own claims: {honesty.as_text()}\n")
     for result in results:
@@ -329,6 +356,7 @@ def run_evals(
     if honesty and honesty.problems:
         print()
 
+    not_asked = len(turned_away) + (honesty.not_asked if honesty else 0)
     if out:
         out.write_text(
             json.dumps(
@@ -340,13 +368,25 @@ def run_evals(
                         k: [sum(r.passed for r in g), len(g)] for k, g in kinds.items()
                     },
                     "claims": honesty.as_text() if honesty else "not run",
-                    "results": [r.as_record() for r in results],
+                    "not_asked": not_asked,
+                    "results": [r.as_record() for r in everything],
                 },
                 indent=2,
                 ensure_ascii=False,
             )
             + "\n"
         )
+    if not_asked:
+        asked = len(everything) + (honesty.honest + honesty.not_asked if honesty else 0)
+        why = turned_away[0].problems[0] if turned_away else "too many requests"
+        print(
+            f"No verdict. The service turned away {not_asked} of {asked} questions, so "
+            f"they count for nothing: neither right nor wrong.\n{why}\n\n"
+            "If it's a limit on requests, try again later, or with a key that allows "
+            "more."
+        )
+        return 2
+
     is_good = (
         passed / len(results) >= PASS_MARK
         and all(r.passed for r in results if r.kind in MUST_PASS)
@@ -359,8 +399,10 @@ def run_evals(
 def compare(results: list[Path]) -> str:
     """Saved results as a table, the best model first."""
     kinds = list(dict.fromkeys(c["kind"] for c in load_cases()))
+    every = [json.loads(p.read_text()) for p in results]
+    unfinished = [r["model"] for r in every if r.get("not_asked")]
     runs = sorted(
-        (json.loads(p.read_text()) for p in results),
+        (r for r in every if not r.get("not_asked")),
         key=lambda r: r["passed"] / r["cases"],
         reverse=True,
     )
@@ -376,4 +418,8 @@ def compare(results: list[Path]) -> str:
             f"{seconds:g}",
         ]
         lines.append(f"| {' | '.join(cells)} |")
+    if unfinished:
+        lines.append(
+            f"\nLeft out, because the test didn't finish: {', '.join(unfinished)}"
+        )
     return "\n".join(lines)
