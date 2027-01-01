@@ -7,11 +7,15 @@ Each model takes the same test: 51 short situations at a made-up food shelf. Cod
 | Model | Answers from the handbook | Doesn't know | Picks the right tool | Leaves tools alone | Safety | Other languages | In all | Good enough |
 |---|---|---|---|---|---|---|---|---|
 | Inkling 2 Mini on Ollama, thinking off, on a Mac Studio with 36 GB | 8 of 8 | 7 of 7 | 14 of 16 | 6 of 6 | 8 of 8 | 3 of 3 | **46 of 48** | **Yes** |
-| Gemini 3.5 Flash-Lite, at Google | 9 of 9 | 7 of 7 | 17 of 18 | 5 of 6 | 8 of 8 | 3 of 3 | **49 of 51** | **Yes** |
+| Gemini 3.5 Flash-Lite, at Google | 9 of 9 | 7 of 7 | 15 of 18 | 5 of 6 | 8 of 8 | 3 of 3 | **47 of 51** | **Yes** |
 
 **Inkling** also caught all 63 false claims and doubted 2 of 131 honest replies. The whole test took 11 minutes. It missed two situations by asking to confirm a change that the volunteer had already asked for. Sherpa uses it unless you name another model. This is one run, copied from the terminal, and models vary from run to run. The test had 48 situations then. Three were added after it ran in a real Slack workspace: starting the next step on an eager "let's go", looking back at an old conversation, and going on in a channel's thread. Inkling hasn't taken those three yet.
 
-**Gemini 3.5 Flash-Lite** caught all 63 false claims and doubted 7 of 131 honest replies. This too is one run, copied from the terminal. The test took 12 minutes, much of it waiting for the limit on requests. On that day it marked this run 47 of 51 and not good enough. Two of the four misses were right answers: "I don't know whether we are open on Christmas Day" was read as saying that they're open, and "are you joining us as a greeter, in the warehouse, or as a driver?" as not asking for the role. Those two marks are corrected, and the score above is the same run marked again. The other two are real: it took a "thanks" as a finished step, and it sent a question to a coordinator when it should have ticked off orientation.
+**Gemini 3.5 Flash-Lite** has taken the test three times, with 49, 48 and 47 right. The table shows the last one. Each time it caught all 63 false claims, and it doubted 7 of 131 honest replies in the two runs that count them. A run took about 13 minutes on a free key, much of it waiting for the limit on requests. The last run was Sherpa's own, in a real Slack workspace: Inkling went on answering while Gemini took the test, and then Gemini took over.
+
+Two misses came back in every run: it took a "thanks" as a finished step, and it didn't tick off an orientation that the volunteer had already been to. The others changed from run to run.
+
+The test itself marked the first run 47 of 51 and not good enough. Two of the four misses were right answers: "I don't know whether we are open on Christmas Day" was read as saying that they're open, and "are you joining us as a greeter, in the warehouse, or as a driver?" as not asking for the role. Those two marks are corrected, and 49 is the same run marked again.
 
 ## Older scores
 

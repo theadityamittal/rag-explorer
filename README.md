@@ -9,7 +9,7 @@ When someone joins your Slack workspace, Sherpa says hello, asks which role they
 
 Each organization runs its own copy, on a computer that stays on, with an AI model on that same computer or a cloud service of its choice. There's no server to rent and nobody else holds your data.
 
-> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one, on a Mac with a local model and Chroma. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
+> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one, on a Mac with Chroma, first with a local model and then with Gemini. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
 
 See what a conversation looks like, with no keys and no Slack:
 
