@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 HERE = "this computer"
 AI, BACKUP, SEARCH, VECTORS = "AI", "Backup AI", "Search", "Vector store"
+NEXT = "New AI"  # in the settings, and not in use until it has passed the test
 
 
 class HeldError(Exception):
@@ -27,7 +28,7 @@ class HeldError(Exception):
 class Use:
     """One thing the settings want to send somewhere."""
 
-    name: str  # one of the four above
+    name: str  # one of the five above
     what: str  # the model or the database
     goes_to: str
     by: str = ""  # the name its answers are saved under

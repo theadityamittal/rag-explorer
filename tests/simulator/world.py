@@ -108,6 +108,7 @@ class World:
         client.auto_reconnect_enabled = False
         threading.Thread(target=client.close, daemon=True).start()
         self.sherpa.scheduler.stop()
+        self.sherpa.switch.stop()
         self.sherpa.worker.stop()
         self.sherpa.store.close()
         self.slack.close()

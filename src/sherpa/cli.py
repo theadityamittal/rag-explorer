@@ -25,6 +25,7 @@ from sherpa.plugins import PluginError, Plugins
 from sherpa.search import Search
 from sherpa.settings import Settings
 from sherpa.store import Store, utc_now
+from sherpa.trial import Switch
 from sherpa.vectors import VectorStoreError
 from sherpa.worker import Worker
 
@@ -239,15 +240,17 @@ def _terminal(folder: Path, model: Model) -> Any:
         channels=SETUP.channels,
         show=lambda line: print(readable(line)),
     )
+    places = Places(store, [])
     services = Services(
         settings=Settings(messages_per_person_per_day=1000),
         store=store,
         slack=slack,
         agent=Agent(model),
         model=model,
-        places=Places(store, []),
+        places=places,
         search=Search(store),
         plugins=Plugins(store),
+        switch=Switch(Settings(ai_provider="ollama"), store, places),  # never asked
         now=utc_now,
     )
     worker = Worker(store, Jobs(services))

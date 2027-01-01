@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from sherpa.store import Store, utc_now
+from sherpa.trial import IN_USE, TRIAL
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -69,6 +70,10 @@ def status(settings: Settings, *, now: datetime | None = None) -> str:
             f"Last 7 days with {by}: {messages} messages, {tokens_in:,} tokens in, "
             f"{tokens_out:,} out"
         )
+    if in_use := store.get(IN_USE):
+        lines.append(f"AI model in use: {in_use['name']}")
+    if trial := store.get(TRIAL):
+        lines.append(f"Test of {trial['name']}: {trial['state']}")
     if problem := store.get("search_problem", ""):
         lines.append(f"Search by meaning is off: {problem}")
     if backups := _backups(settings):

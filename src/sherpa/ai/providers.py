@@ -161,17 +161,19 @@ def connect(choice: Choice, settings: Settings, *, think: str = "") -> Model:
     )
 
 
-def ai_model(settings: Settings, places: Places | None = None) -> Model:
-    """The model in the settings, with its backup if there is one.
+def ai_model(settings: Settings) -> Model:
+    """The model in the settings, alone, for a test with made-up people."""
+    backup_choice(settings)  # not used here, but this says so if it's incomplete
+    return connect(first_choice(settings), settings, think=settings.ai_think)
 
-    With ``places``, each is asked only once its company is allowed. Without, as in a
-    test with made-up people, there's no backup.
-    """
-    chosen, backup = first_choice(settings), backup_choice(settings)
-    first = connect(chosen, settings, think=settings.ai_think)
-    if places is None:
-        return first
-    first = Guarded(first, chosen.goes_to, places)
+
+def guarded(choice: Choice, settings: Settings, places: Places, *, think: str) -> Model:
+    """A model that's only asked once its company is allowed."""
+    return Guarded(connect(choice, settings, think=think), choice.goes_to, places)
+
+
+def with_backup(first: Model, settings: Settings, places: Places) -> Model:
+    backup = backup_choice(settings)
     if backup is None:
         return first
     goes_to = backup.goes_to

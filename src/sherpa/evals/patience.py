@@ -11,6 +11,8 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -32,8 +34,16 @@ def status_of(error: Exception) -> int:
 
 def is_unanswered(error: Exception | None) -> bool:
     """Whether the service turned the request away, so the model never saw it."""
-    status = status_of(error) if error else 0
-    return status in (401, 402, 403, 404, 429) or status >= 500
+    if error is None:
+        return False
+    status = status_of(error)
+    return (
+        status in (401, 402, 403, 404, 429)
+        or status >= 500
+        # Nothing listens there. A timeout is different: the model was too slow
+        or isinstance(error, ConnectionError | httpx.ConnectError)
+        or type(error).__name__ == "APIConnectionError"
+    )
 
 
 class Patient:

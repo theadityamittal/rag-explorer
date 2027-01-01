@@ -206,6 +206,82 @@ def build_app(
             text=f"All right, I may now use {place}.",
         )
 
+    @app.action("picked_questions")
+    def on_pick_question(ack: Ack) -> None:
+        ack()  # read when they press the button
+
+    @app.action("suggest_questions")
+    def on_suggest_questions(ack: Ack, body: Body) -> None:
+        ack()
+        if not _is_allowed(jobs, body):
+            return
+        user_id = body["user"]["id"]
+        add(
+            key=f"questions:{user_id}:{_moment(body)}",
+            user_id=user_id,
+            kind="suggest_questions",
+        )
+        confirm(
+            key=f"questions_soon:{user_id}:{_moment(body)}",
+            channel=slack.open_dm(user_id),
+            text="I'm looking for good questions in your handbook. That can take a few "
+            "minutes.",
+        )
+
+    @app.action("save_questions")
+    def on_save_questions(ack: Ack, body: Body) -> None:
+        ack()
+        if not _is_allowed(jobs, body):
+            return
+        user_id, action = body["user"]["id"], body["actions"][0]
+        state = body.get("state", {}).get("values", {})
+        boxes = state.get("questions", {}).get("picked_questions", {})
+        picked = [int(o["value"]) for o in boxes.get("selected_options") or []]
+        count = jobs.save_questions(int(action["value"]), picked)
+        jobs.show_home(user_id)
+        confirm(
+            key=f"questions_saved:{action['value']}:{_moment(body)}",
+            channel=slack.open_dm(user_id),
+            text=f"Saved. {count} of your own questions are in the test from now on. To "
+            "try them on the AI I use today, press Test the AI on my Home tab."
+            if count
+            else "There's a newer list of questions, so please pick from that one."
+            if count is None
+            else "All right, none of your own questions are in the test.",
+        )
+
+    @app.action("test_model")
+    def on_test_model(ack: Ack, body: Body) -> None:
+        ack()
+        if not _is_allowed(jobs, body):
+            return
+        user_id = body["user"]["id"]
+        services.switch.test_again()
+        jobs.show_home(user_id)
+        confirm(
+            key=f"test:{_moment(body)}",
+            channel=slack.open_dm(user_id),
+            text=f"I'll test {services.switch.new_name} now, between people's messages. "
+            "That can take half an hour, and I'll tell you how it went.",
+        )
+
+    @app.action("use_model")
+    def on_use_model(ack: Ack, body: Body) -> None:
+        ack()
+        if not _is_allowed(jobs, body):
+            return
+        name, user_id = body["actions"][0]["value"], body["user"]["id"]
+        is_done = services.switch.use_anyway(name)
+        jobs.show_home(user_id)
+        confirm(
+            key=f"use:{name}:{_moment(body)}",
+            channel=slack.open_dm(user_id),
+            text=f"All right, I use {name} from now on."
+            if is_done
+            else f"The settings have changed since then, so I'm still using "
+            f"{services.switch.in_use}.",
+        )
+
     @app.action("answer_question")
     def on_answer_question(ack: Ack, body: Body, client: WebClient) -> None:
         ack()

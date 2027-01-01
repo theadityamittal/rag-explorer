@@ -32,6 +32,7 @@ from sherpa.plugins import PluginError
 from sherpa.report import MAX_CHECK_INS, is_quiet, weekly_summary
 from sherpa.slack import views
 from sherpa.store import SYSTEM
+from sherpa.trial import QUESTIONS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
     from sherpa.settings import Settings
     from sherpa.slack.client import Slack
     from sherpa.store import Store
+    from sherpa.trial import Switch
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,7 @@ class Services:
     places: Places
     search: Search
     plugins: Plugins
+    switch: Switch
     now: Callable[[], datetime]
     read_site: Callable[..., list[WebPage]] = field(default=read_website)
 
@@ -806,6 +809,68 @@ class Jobs:
         self._s.places.allow(place)
         self._store.release_jobs()
 
+    # --- Testing the AI --------------------------------------------------------
+
+    def add_test_result(self) -> None:
+        self._store.add_job(
+            key=f"model_tested:{self._s.now().isoformat()}",
+            user_id=SYSTEM,
+            kind="model_tested",
+        )
+
+    def do_model_tested(self, job: Job) -> None:
+        """Tell a coordinator how the new model did, and what happens now."""
+        switch, trial = self._s.switch, self._s.switch.trial()
+        if trial.get("state") not in ("passed", "failed", "unclear"):
+            return  # the settings have changed again
+        self._slack.post_once(
+            key=f"job:{job.key}",
+            channel=self._slack.open_dm(self._store.setup().coordinator_id),
+            text=f"I've tested the AI model {trial['name']}.",
+            blocks=views.model_tested(
+                trial,
+                in_use=switch.in_use,
+                is_kept=switch.is_kept,
+                has_questions=bool(self._store.get(QUESTIONS)),
+            ),
+        )
+
+    def do_suggest_questions(self, job: Job) -> None:
+        """Find questions in the handbook for a coordinator to pick from."""
+        from sherpa.evals import own
+
+        if not self.is_coordinator(job.user_id):
+            return
+        last = self._store.get("suggested_questions", {})
+        found = last["found"] if last.get("job") == job.id else None
+        if found is None:
+            found = own.suggest(
+                self._s.model,
+                self._store.texts().values(),
+                organization=self._store.setup().organization,
+            )
+            self._store.set("suggested_questions", {"job": job.id, "found": found})
+        self._slack.post_once(
+            key=f"job:{job.key}",
+            channel=self._slack.open_dm(job.user_id),
+            text="Which of these should every AI model get right?"
+            if found
+            else "I couldn't find questions in your handbook that I can mark myself. Add "
+            "a page with times, places or names, and try again.",
+            blocks=views.suggested_questions(job.id, found) if found else None,
+        )
+
+    def save_questions(self, job_id: int, picked: list[int]) -> int | None:
+        """The ones they ticked take the place of earlier ones. None means that the
+        list they were on has been replaced by a newer one."""
+        last = self._store.get("suggested_questions", {})
+        if last.get("job") != job_id:
+            return None
+        found = last["found"]
+        chosen = [found[i] for i in picked if 0 <= i < len(found)]
+        self._store.set(QUESTIONS, chosen)
+        return len(chosen)
+
     # --- Search by meaning -----------------------------------------------------
 
     def look_at_search(self) -> None:
@@ -1117,6 +1182,8 @@ class Jobs:
                 search=self._search_in_words(),
                 playbooks=self._store.playbooks(),
                 plugins=self._s.plugins,
+                trial=self._s.switch.trial(),
+                questions=len(self._store.get(QUESTIONS, [])),
             ),
         )
 

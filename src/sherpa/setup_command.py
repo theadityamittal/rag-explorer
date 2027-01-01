@@ -123,6 +123,12 @@ class Setup:
         if result == 0:
             print(f"\nReady. Start it, or restart it, with: {run}")
             print("Then open Sherpa in Slack, go to its Home tab and press Set up.")
+            if {"AI_PROVIDER", "AI_MODEL"} & self.changed.keys():
+                print(
+                    "If it was set up before, a new AI model takes a test first. Until "
+                    "it passes,\nthe one you had goes on answering. The result comes in "
+                    "Slack."
+                )
         else:
             print("\nSome of it doesn't work yet. Run this again to change it.")
         return result
