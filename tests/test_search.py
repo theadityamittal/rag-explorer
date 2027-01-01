@@ -192,7 +192,7 @@ def test_which_search_model(
 
 
 def test_a_new_company_waits_for_a_coordinator(tmp_path: Path) -> None:
-    with World(tmp_path) as world:
+    with World(tmp_path, ai_api_key="first") as world:  # so the old AI can't go on
         world.set_up()
         world.onboard("UANA", "Ana")
         world.settings = world.settings.model_copy(
@@ -224,7 +224,7 @@ def test_a_new_company_waits_for_a_coordinator(tmp_path: Path) -> None:
 
 
 def test_deleting_works_while_messages_wait(tmp_path: Path) -> None:
-    with World(tmp_path) as world:
+    with World(tmp_path, ai_api_key="first") as world:  # so the old AI can't go on
         world.set_up()
         world.onboard("UANA", "Ana")
         world.settings = world.settings.model_copy(

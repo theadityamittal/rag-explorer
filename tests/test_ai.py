@@ -335,6 +335,21 @@ def test_the_backup_waits_for_permission() -> None:
     assert both.reply([], []).by == "backup"
 
 
+def test_whether_the_backup_may_step_in_is_asked_when_its_needed() -> None:
+    allowed = True
+
+    class Slow:
+        def reply(self, *_: Any) -> Reply:
+            nonlocal allowed
+            allowed = False  # a coordinator says no, or the new model fails its test
+            raise TimeoutError
+
+    backup = Fixed("backup")
+    with pytest.raises(TimeoutError):
+        WithBackup(Slow(), backup, is_allowed=lambda: allowed).reply([], [])
+    assert not backup.seen
+
+
 def test_the_first_one_rests_and_gets_another_chance() -> None:
     first, backup = Fixed("first", fails=True), Fixed("backup")
     clock = [1000.0]

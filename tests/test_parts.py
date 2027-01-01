@@ -469,8 +469,12 @@ def test_the_demo_plays_to_the_end(
     assert "From: " in out
 
 
+@pytest.mark.parametrize("address", ["", "https://ai.example.com/v1"])
 def test_chatting_in_the_terminal(
-    shelf: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    address: str,
+    shelf: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     lines = iter(["Hello there", ""])
 
@@ -481,5 +485,6 @@ def test_chatting_in_the_terminal(
             raise EOFError from None
 
     monkeypatch.setattr("builtins.input", type_line)
+    monkeypatch.setenv("AI_BASE_URL", address)  # as in .env, for another provider
     assert _command(shelf, monkeypatch, "chat") == 0
     assert "Which role are you joining?" in capsys.readouterr().out

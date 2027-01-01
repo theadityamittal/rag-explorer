@@ -25,6 +25,7 @@ from sherpa.plugins import PluginError, Plugins
 from sherpa.search import Search
 from sherpa.settings import Settings
 from sherpa.store import Store, utc_now
+from sherpa.trial import Switch
 from sherpa.vectors import VectorStoreError
 from sherpa.worker import Worker
 
@@ -110,7 +111,7 @@ def main(arguments: list[str] | None = None) -> int:
                 return run_search_eval(search_model(settings))
 
             return run_evals(
-                ai_model(settings),
+                ai_model(settings, for_test=True),
                 name=first_choice(settings).name,
                 only=options.only,
                 out=options.out,
@@ -129,7 +130,9 @@ def run(settings: Settings) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # A line for each request, and for each one that's repeated, hides everything else
+    for library in ("httpx", "httpx2", "openai"):
+        logging.getLogger(library).setLevel(logging.WARNING)
     needed = {
         "SLACK_BOT_TOKEN": settings.slack_bot_token,
         "SLACK_APP_TOKEN": settings.slack_app_token,
@@ -239,15 +242,18 @@ def _terminal(folder: Path, model: Model) -> Any:
         channels=SETUP.channels,
         show=lambda line: print(readable(line)),
     )
+    places = Places(store, [])
     services = Services(
         settings=Settings(messages_per_person_per_day=1000),
         store=store,
         slack=slack,
         agent=Agent(model),
         model=model,
-        places=Places(store, []),
+        places=places,
         search=Search(store),
         plugins=Plugins(store),
+        # Never asked, and its place mustn't count as one that messages go to
+        switch=Switch(Settings(ai_provider="ollama"), store, Places(store, [])),
         now=utc_now,
     )
     worker = Worker(store, Jobs(services))

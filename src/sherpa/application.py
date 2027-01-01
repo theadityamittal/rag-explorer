@@ -10,13 +10,13 @@ from slack_sdk import WebClient
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 from sherpa.agent.loop import Agent
-from sherpa.ai import ai_model, backup_choice, first_choice
-from sherpa.ai.providers import place_of
+from sherpa.ai import backup_choice
+from sherpa.ai.providers import place_of, with_backup
 from sherpa.ai.search_models import search_choice, search_model
 from sherpa.catch_up import catch_up
 from sherpa.jobs import Jobs, Services
 from sherpa.looking_after import pulse
-from sherpa.places import AI, BACKUP, HERE, SEARCH, VECTORS, Places, Use, use
+from sherpa.places import BACKUP, HERE, SEARCH, VECTORS, Places, Use, use
 from sherpa.playbooks import read_folder
 from sherpa.plugins import Plugins, read_servers
 from sherpa.scheduler import Scheduler
@@ -24,6 +24,7 @@ from sherpa.search import Search
 from sherpa.slack.app import build_app
 from sherpa.slack.client import Slack
 from sherpa.store import Store, utc_now
+from sherpa.trial import Switch
 from sherpa.vectors import check_settings, vector_store
 from sherpa.worker import Worker
 
@@ -46,13 +47,12 @@ def web_client(settings: Settings) -> WebClient:
 
 
 def uses(settings: Settings) -> list[Use]:
-    """Everywhere the settings would send something."""
+    """Everywhere the settings would send something, the first model aside."""
     search_by = search_choice(settings)
     check_settings(settings)
     store = settings.vector_store
     where = place_of(settings.vector_store_url) if store else HERE
     return [
-        *use(AI, first_choice(settings)),
         *use(BACKUP, backup_choice(settings)),
         *use(SEARCH, search_by),
         *([Use(VECTORS, store, where)] if store and search_by else []),
@@ -84,8 +84,11 @@ class Application:
         self.store = Store(settings.database_path, now=now)
         web = web_client(settings)
         self.places = Places(self.store, uses(settings))
+        self.switch = Switch(
+            settings, self.store, self.places, now=now, on_result=self._tell_of_test
+        )
         self.places.start()
-        model = ai_model(settings, self.places)
+        model = with_backup(self.switch, settings, self.places)
         searches = search(settings, self.store, self.places)
         self.plugins = Plugins(
             self.store,
@@ -101,6 +104,7 @@ class Application:
             places=self.places,
             search=searches,
             plugins=self.plugins,
+            switch=self.switch,
             now=now,
         )
         self.jobs = Jobs(self.services)
@@ -130,11 +134,16 @@ class Application:
     def _each_look(self) -> None:
         self.jobs.look_at_places()
         self.jobs.look_at_search()
+        self.switch.look(self.services.search)
         is_connected = bool(self._socket.client.is_connected())
         pulse(self.store, is_connected=is_connected, now=self._now())
         self.services.slack.clear_old_notes()
         read_folder(self.store, self.services.settings.plugins_dir / "playbooks")
         self._after_reconnecting()
+
+    def _tell_of_test(self) -> None:
+        self.jobs.add_test_result()
+        self.worker.wake()
 
     def _after_reconnecting(self) -> None:
         """Slack drops what happens between two connections, so look for it.
@@ -151,6 +160,7 @@ class Application:
         """Stop listening, finish what's running, leave the rest for next time."""
         self._socket.close()
         self.scheduler.stop()
+        self.switch.stop()
         self.worker.stop()
         self.plugins.stop()
         self.store.close()

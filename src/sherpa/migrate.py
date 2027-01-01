@@ -63,4 +63,6 @@ def bring_up_to_date(path: Path, *, back_up: Callable[[int], object]) -> None:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
-        logger.info("The database is at version %d, from %d", len(known), version)
+        # A new one is nothing to tell, and the test of a model makes dozens
+        level = logging.INFO if version else logging.DEBUG
+        logger.log(level, "The database is at version %d, from %d", len(known), version)

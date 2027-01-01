@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sherpa.clock import spoken
 from sherpa.models import StepState
-from sherpa.places import AI, BACKUP, HERE, SEARCH, VECTORS
+from sherpa.places import AI, BACKUP, HERE, NEXT, SEARCH, VECTORS
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -214,6 +214,8 @@ def check_in(message: str, carry_on: str, stop: str) -> list[Block]:
 
 _GETS = {
     AI: "what people write to me, and what I know about them",
+    NEXT: "first a test with a made-up volunteer and your handbook, and if it passes, "
+    "what people write to me and what I know about them",
     BACKUP: "the same, but only when the first AI fails",
     SEARCH: "your handbook and people's questions",
     VECTORS: "numbers made from your handbook and people's questions, not the words",
@@ -252,6 +254,135 @@ def new_place(place: str, waiting: Sequence[Use], *, is_held: bool) -> list[Bloc
     ]
 
 
+def model_tested(
+    trial: dict[str, Any], *, in_use: str, is_kept: bool, has_questions: bool
+) -> list[Block]:
+    """How a model did on the test, and what a coordinator can do about it."""
+    name, state = escape(trial["name"]), trial["state"]
+    if state == "paused":
+        meanwhile = f"{escape(in_use)} goes on answering meanwhile." if is_kept else ""
+        return [
+            text(
+                f"{escape(trial['why'])}\n\nThat's from the service of the AI model "
+                f"{name}, so its test is paused at {trial['done']} of {trial['of']} "
+                "questions. I go on by myself when it lets me, and tell you the "
+                f"result. {meanwhile}".strip()
+            ),
+            *_gone(trial),
+            _actions(*_after_test(trial, is_kept=is_kept)),
+        ]
+    if state == "unclear":
+        now = f"I'm still using {escape(in_use)}." if is_kept else ""
+        turned_away = (
+            f"Its service turned away {_count(trial['not_asked'], 'question')}. "
+            if trial["not_asked"]
+            else ""
+        )
+        return [
+            text(
+                f"I couldn't finish testing the AI model {name}, so I can't say how good "
+                f"it is. {turned_away}{now}".strip()
+            ),
+            _small(escape(trial["why"]) or "It gave no reason."),
+            *_gone(trial),
+            _actions(*_after_test(trial, is_kept=is_kept)),
+        ]
+    result = (
+        f"{name} passed the test, and I use it from now on."
+        if state == "passed"
+        else f"{name} didn't pass the test, so I'm still using {escape(in_use)}."
+        if is_kept
+        else f"{name} didn't pass the test, and it's the one I'm using. Whoever runs me "
+        "can choose another."
+    )
+    scores = [
+        f"• {right} of {asked}: {escape(kind)}"
+        for kind, (right, asked) in trial["kinds"].items()
+    ]
+    if trial["false_claims"]:
+        caught, false = trial["false_claims"]
+        scores.append(
+            f"• {caught} of {false}: spots a reply that claims something untrue"
+        )
+    blocks = [text(f"{result}\n" + "\n".join(scores))]
+    if trial["misses"]:
+        misses = [
+            f"• {escape(what)} ({escape(kind)})" for kind, what in trial["misses"]
+        ]
+        blocks.append(text("*What went wrong*\n" + "\n".join(misses)))
+    blocks += _gone(trial)
+    if not has_questions:
+        blocks.append(
+            _small("None of this was about your own handbook. You can add that.")
+        )
+    buttons = _after_test(trial, is_kept=is_kept)
+    if not has_questions:
+        buttons.append(_button("Add our own questions", "suggest_questions"))
+    return [*blocks, *([_actions(*buttons)] if buttons else [])]
+
+
+def _gone(trial: dict[str, Any]) -> list[Block]:
+    if not trial.get("gone"):
+        return []
+    return [
+        _small(
+            f"I left out {_count(trial['gone'], 'question')} of yours, because the "
+            "answer isn't in your handbook any more."
+        )
+    ]
+
+
+def _after_test(trial: dict[str, Any], *, is_kept: bool) -> list[Block]:
+    if trial["state"] == "passed":
+        return []
+    anyway = _button(
+        "Use it anyway",
+        "use_model",
+        value=trial["id"],
+        confirm=(
+            "Use it anyway?",
+            "Volunteers get its answers from the next message on.",
+            "Use it",
+        ),
+    )
+    again = "Go on now" if trial["state"] == "paused" else "Test again"
+    return [_button(again, "test_model"), *([anyway] if is_kept else [])]
+
+
+def suggested_questions(job_id: int, found: list[dict[str, str]]) -> list[Block]:
+    """Questions from the handbook. Slack cuts a box's words, so they stand above."""
+    listed = [  # each on its own, because Slack cuts a long text
+        text(f"{n}. {escape(q['question'])}\n      _{escape(q['fact'])}_")
+        for n, q in enumerate(found, 1)
+    ]
+    boxes = [
+        {"text": {"type": "plain_text", "text": str(n)}, "value": str(n - 1)}
+        for n in range(1, len(found) + 1)
+    ]
+    return [
+        text(
+            "I found these in your handbook. A new AI model has to get at least four "
+            "in five of the ones you pick right before I use it. Is the answer under each one correct?"
+        ),
+        *listed,
+        {
+            "type": "actions",
+            "block_id": "questions",
+            "elements": [
+                {
+                    "type": "checkboxes",
+                    "action_id": "picked_questions",
+                    "options": boxes,
+                    "initial_options": boxes,
+                }
+            ],
+        },
+        _actions(
+            _button("Use these", "save_questions", value=str(job_id), style="primary")
+        ),
+    ]
+
+
 def one_button(message: str, label: str, action: str) -> list[Block]:
     """A message with one button, for when the Home tab isn't at hand."""
     confirms = {
@@ -280,6 +411,8 @@ def home(
     search: str = "",
     playbooks: Sequence[Playbook] = (),
     plugins: Plugins | None = None,
+    trial: dict[str, Any] | None = None,
+    questions: int = 0,
     notice: str = "",
 ) -> dict[str, Any]:
     """Each person's Home tab: their plan, and the controls if they're a coordinator."""
@@ -287,7 +420,9 @@ def home(
     if notice:
         blocks += [text(notice), {"type": "divider"}]
     if is_coordinator:
-        blocks += _home_for_coordinator(setup, sources, uses, waiting, search)
+        blocks += _home_for_coordinator(
+            setup, sources, uses, waiting, search, trial or {}, questions
+        )
         if setup.done:
             blocks += _playbooks_and_plugins(playbooks, plugins)
     elif not setup.done:
@@ -366,6 +501,8 @@ def _home_for_coordinator(
     uses: Sequence[Use],
     waiting: Collection[str],
     search: str,
+    trial: dict[str, Any],
+    questions: int,
 ) -> list[Block]:
     if not setup.done:
         return [
@@ -401,6 +538,7 @@ def _home_for_coordinator(
         )
         for u in uses
     ]
+    facts.append(f"*Test of the AI:* {_tested(trial, questions)}")
     blocks = [
         _title("Sherpa for coordinators"),
         text("\n".join(facts)),
@@ -408,6 +546,17 @@ def _home_for_coordinator(
             _button("Change setup", "open_setup"),
             _button("Read the website again", "read_website"),
             _button("Everyone's progress", "show_progress"),
+        ),
+        _actions(
+            *(
+                []
+                if trial.get("state") == "waiting"
+                else [_button("Test the AI", "test_model")]
+            ),
+            _button(
+                "Pick test questions again" if questions else "Add our own questions",
+                "suggest_questions",
+            ),
         ),
         *([_actions(*map(_allow, sorted(waiting)[:5]))] if waiting else []),
     ]
@@ -430,6 +579,27 @@ def _home_for_coordinator(
             }
         )
     return [*blocks, {"type": "divider"}]
+
+
+def _tested(trial: dict[str, Any], questions: int) -> str:
+    state = trial.get("state")
+    own = f"{_count(questions, 'question')} of your own"
+    if not state:
+        return f"not run here yet, {own}"
+    words = {
+        "waiting": "running, or about to",
+        "passed": "passed",
+        "failed": "not passed",
+        "chosen": "not passed, and a coordinator chose it anyway",
+        "paused": "paused, because the AI's service limits requests",
+        "unclear": "couldn't be finished",
+    }[state]
+    score = ""
+    if state == "paused":
+        score = f", {trial['done']} of {trial['of']} done"
+    elif "asked" in trial:
+        score = f", {trial['passed']} of {trial['asked']}"
+    return f"{words}{score}, {own}"
 
 
 def _playbooks_and_plugins(

@@ -15,7 +15,14 @@ _SENT = "_sent"  # the message in its maker's own words, for that maker only
 
 
 class AIError(Exception):
-    """The model can't be used, with words that say what to do about it."""
+    """The model can't be used, with words that say what to do about it.
+
+    ``status_code`` is what the service answered, if it did.
+    """
+
+    def __init__(self, words: str = "", *, status_code: int = 0) -> None:
+        super().__init__(words)
+        self.status_code = status_code
 
 
 class UnreadableCallError(AIError):

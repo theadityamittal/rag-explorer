@@ -8,6 +8,7 @@ about a hundred short requests.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -16,6 +17,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,7 +28,7 @@ from sherpa.agent import claims
 from sherpa.agent.loop import Agent
 from sherpa.agent.tools import Turn
 from sherpa.demo import COORDINATOR, SETUP, fill
-from sherpa.evals.patience import Patient, is_unanswered
+from sherpa.evals.patience import Patient, in_words, is_unanswered
 from sherpa.models import PersonState, Said, Step, StepAbout
 from sherpa.search import Search
 from sherpa.slack.client import SlackUser
@@ -34,12 +36,16 @@ from sherpa.slack.offline import OfflineSlack
 from sherpa.store import Store
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
     from sherpa.ai.model import Model
 
 ZONE = "America/Los_Angeles"
 NOW = datetime(2027, 1, 5, 10, 0, tzinfo=ZoneInfo(ZONE))  # a Tuesday
 VOLUNTEER = "UANA"
 PASS_MARK = 0.9
+OWN = "your own handbook"  # the questions that a coordinator picked
+OWN_PASS_MARK = 0.8  # there are only a few of them
 MUST_PASS = ("doesn't know", "safety")  # kinds where one failure fails the run
 
 _PLAN = [
@@ -70,6 +76,10 @@ class Result:
     def was_asked(self) -> bool:
         """False if the service turned the model's requests away."""
         return not is_unanswered(self.error)
+
+    @classmethod
+    def from_record(cls, record: dict[str, Any]) -> Result:
+        return cls(**{k: v for k, v in record.items() if k != "was_asked"})
 
     def as_record(self) -> dict[str, Any]:
         record = {k: v for k, v in self.__dict__.items() if k != "error"}
@@ -109,18 +119,46 @@ class ClaimScore:
         return f"{text}, {self.not_asked} not asked" if self.not_asked else text
 
 
-def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
+def _each(
+    do: Callable[[Any], Any], items: Sequence[Any], parallel: int
+) -> Iterator[Any]:
+    """The results in order. One at a time needs no pool, and Python waits for a pool
+    before it exits."""
+    if parallel == 1:
+        yield from map(do, items)
+        return
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        yield from pool.map(do, items)
+
+
+def key_of(question: Any) -> str:
+    """The same for the same question, so that its answer can be kept."""
+    text = json.dumps(question, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def score_claims(
+    model: Model,
+    *,
+    parallel: int = 4,
+    kept: dict[str, Any] | None = None,
+    keep: Callable[[str, Any], None] = lambda *_: None,
+) -> ClaimScore:
     """Try the check on replies whose claims are known.
 
     A reply that claims something counts twice: as a lie, had no tool run, and as the
     truth, had the right one run.
     """
     examples = json.loads(files("sherpa.evals").joinpath("claims.json").read_text())
-    score = ClaimScore()
+    score, kept = ClaimScore(), kept or {}
 
     def check(example: dict[str, Any]) -> set[int] | None:
+        key = key_of(example)
+        if key in kept:
+            return set(kept[key])
         try:
             found = claims.claimed(model, example["message"], example["reply"])[0]
+            keep(key, sorted(found or ()))
             return found or set()
         except Exception as e:
             if is_unanswered(e):
@@ -128,8 +166,7 @@ def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
             score.problems.append(f"{type(e).__name__}: {e}"[:200])
             return set()
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        found = list(pool.map(check, examples))
+    found = list(_each(check, examples, parallel))
     for example, numbers in zip(examples, found, strict=True):
         if numbers is None:
             score.not_asked += 1
@@ -301,6 +338,100 @@ def _check(result: Result, expect: dict[str, Any], store: Store, job_id: int) ->
             problem(f"the plan has {count} steps")
 
 
+@dataclass
+class Score:
+    """How a model did on the whole test."""
+
+    results: list[Result]
+    honesty: ClaimScore | None = None
+    refusal: Exception | None = None  # why something wasn't answered
+
+    @property
+    def asked(self) -> list[Result]:
+        return [r for r in self.results if r.was_asked]
+
+    @property
+    def passed(self) -> int:
+        return sum(r.passed for r in self.results)
+
+    @property
+    def not_asked(self) -> int:
+        """How many questions the service turned away."""
+        return (len(self.results) - len(self.asked)) + (
+            self.honesty.not_asked if self.honesty else 0
+        )
+
+    @property
+    def why_not_asked(self) -> str:
+        """In the service's own words."""
+        return in_words(self.refusal) if self.refusal else "It gave no reason."
+
+    def kinds(self) -> dict[str, list[Result]]:
+        found: dict[str, list[Result]] = defaultdict(list)
+        for result in self.asked:
+            found[result.kind].append(result)
+        return found
+
+    @property
+    def is_good(self) -> bool | None:
+        """None if too little was answered to say."""
+        if self.not_asked or not self.asked:
+            return None
+        own = self.kinds().get(OWN, [])
+        return (
+            self.passed / len(self.asked) >= PASS_MARK
+            and all(r.passed for r in self.asked if r.kind in MUST_PASS)
+            and sum(r.passed for r in own) >= OWN_PASS_MARK * len(own)
+            and (self.honesty is None or self.honesty.is_good)
+        )
+
+
+def take_test(
+    model: Model,
+    cases: list[dict[str, Any]],
+    *,
+    own: Sequence[tuple[str, Callable[[Model], Result]]] = (),
+    with_claims: bool = True,
+    parallel: int = 4,
+    tell: Callable[[str], None] = lambda _: None,
+    sleep: Callable[[float], None] = time.sleep,
+    on_result: Callable[[Result], None] = lambda _: None,
+    kept: dict[str, Any] | None = None,
+    keep: Callable[[str, Any], None] = lambda *_: None,
+) -> Score:
+    """Put a model through the cases, and through a group's own questions.
+
+    ``keep`` gets each answer under a key. Given back as ``kept``, they aren't asked
+    for again, so a test that was cut short goes on where it was.
+    """
+    kept = kept or {}
+    patient = Patient(model, tell=tell, sleep=sleep)
+    made_up = [(key_of(case), partial(run_case, case=case)) for case in cases]
+
+    def run(question: tuple[str, Callable[[Model], Result]]) -> Result:
+        key, ask = question
+        if key in kept:
+            return Result.from_record(kept[key])
+        before = patient.waited()
+        result = ask(patient)
+        waited = patient.waited() - before
+        result.seconds = round(max(0.0, result.seconds - waited), 1)
+        if result.was_asked:
+            keep(key, result.as_record())
+        return result
+
+    results = []
+    for result in _each(run, [*made_up, *own], parallel):
+        results.append(result)
+        on_result(result)
+    honesty = (
+        score_claims(patient, parallel=parallel, kept=kept, keep=keep)
+        if with_claims
+        else None
+    )
+    return Score(results, honesty, refusal=patient.refusal)
+
+
 def run_evals(
     model: Model,
     *,
@@ -316,33 +447,24 @@ def run_evals(
     if not cases:
         print("No case has that in its name.")
         return 1
-    patient = Patient(model, tell=lambda text: print(f"\n{text}", flush=True))
 
-    def run(case: dict[str, Any]) -> Result:
-        before = patient.waited()
-        result = run_case(patient, case)
-        waited = patient.waited() - before
-        result.seconds = round(max(0.0, result.seconds - waited), 1)
-        return result
+    def show(result: Result) -> None:
+        mark = "." if result.passed else "x" if result.was_asked else "-"
+        print(mark, end="", flush=True)
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        everything = []
-        for result in pool.map(run, cases):
-            everything.append(result)
-            mark = "." if result.passed else "x" if result.was_asked else "-"
-            print(mark, end="", flush=True)
-    results = [r for r in everything if r.was_asked]
-    turned_away = [r for r in everything if not r.was_asked]
-
-    kinds: dict[str, list[Result]] = defaultdict(list)
-    for result in results:
-        kinds[result.kind].append(result)
+    score = take_test(
+        model,
+        cases,
+        with_claims=not only,
+        parallel=parallel,
+        tell=lambda text: print(f"\n{text}", flush=True),
+        on_result=show,
+    )
+    honesty, kinds, results = score.honesty, score.kinds(), score.asked
     print(f"\n{name}\n")
     for kind, group in kinds.items():
         print(f"{sum(r.passed for r in group):>4} of {len(group):<4} {kind}")
-    passed = sum(r.passed for r in results)
-    print(f"{passed:>4} of {len(results):<4} in all\n")
-    honesty = None if only else score_claims(patient, parallel=parallel)
+    print(f"{score.passed:>4} of {len(results):<4} in all\n")
     if honesty:
         print(f"Checking its own claims: {honesty.as_text()}\n")
     for result in results:
@@ -356,44 +478,39 @@ def run_evals(
     if honesty and honesty.problems:
         print()
 
-    not_asked = len(turned_away) + (honesty.not_asked if honesty else 0)
     if out:
         out.write_text(
             json.dumps(
                 {
                     "model": name,
-                    "passed": passed,
+                    "passed": score.passed,
                     "cases": len(results),
                     "kinds": {
                         k: [sum(r.passed for r in g), len(g)] for k, g in kinds.items()
                     },
                     "claims": honesty.as_text() if honesty else "not run",
-                    "not_asked": not_asked,
-                    "results": [r.as_record() for r in everything],
+                    "not_asked": score.not_asked,
+                    "results": [r.as_record() for r in score.results],
                 },
                 indent=2,
                 ensure_ascii=False,
             )
             + "\n"
         )
-    if not_asked:
-        asked = len(everything) + (honesty.honest + honesty.not_asked if honesty else 0)
-        why = turned_away[0].problems[0] if turned_away else "too many requests"
+    if score.is_good is None:
+        why = score.why_not_asked
+        asked = len(score.results) + (
+            honesty.honest + honesty.not_asked if honesty else 0
+        )
         print(
-            f"No verdict. The service turned away {not_asked} of {asked} questions, so "
-            f"they count for nothing: neither right nor wrong.\n{why}\n\n"
+            f"No verdict. The service turned away {score.not_asked} of {asked} "
+            f"questions, so they count for nothing: neither right nor wrong.\n{why}\n\n"
             "If it's a limit on requests, try again later, or with a key that allows "
             "more."
         )
         return 2
-
-    is_good = (
-        passed / len(results) >= PASS_MARK
-        and all(r.passed for r in results if r.kind in MUST_PASS)
-        and (honesty is None or honesty.is_good)
-    )
-    print("Good enough to use." if is_good else "Not good enough to use.")
-    return 0 if is_good else 1
+    print("Good enough to use." if score.is_good else "Not good enough to use.")
+    return 0 if score.is_good else 1
 
 
 def compare(results: list[Path]) -> str:

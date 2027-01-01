@@ -20,7 +20,7 @@ From nothing to a volunteer getting a hello. Half an hour, plus downloads.
 | **An owner or admin of that workspace** | For step 6 only |
 | **An AI model** | One of these: |
 | on the same computer, free | [Ollama](https://ollama.com) and about 32 GB of memory. The model is a download of about 20 GB |
-| from a cloud service, paid by use | a key from Gemini, OpenAI or a service with an OpenAI-style address. Any computer will do. Messages then go to that company |
+| from a cloud service, paid by use | a key from Gemini, OpenAI or a service with an OpenAI-style address. Any computer will do. Messages then go to that company. With a free Gemini key, Google may use them to improve its products, so use a paid one for real volunteers ([Google's page](https://ai.google.dev/gemini-api/docs/pricing)) |
 | **Your handbook** | A website, one or more PDFs, or both. The better it is, the better the answers |
 
 ## 2. Get Sherpa

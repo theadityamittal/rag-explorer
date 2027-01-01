@@ -247,8 +247,12 @@ class SlackSimulator:
         message: Message | None = None,
         value: str | None = None,
         repeat: bool = False,
+        untick: tuple[str, ...] = (),
     ) -> None:
-        """Press a button that's really there, in a message or on the Home tab."""
+        """Press a button that's really there, in a message or on the Home tab.
+
+        Boxes in the message are ticked as they were sent, apart from ``untick``.
+        """
         blocks = message.blocks if message else self.homes[user_id]["blocks"]
         element = next(
             (
@@ -274,6 +278,24 @@ class SlackSimulator:
         if message:
             body["channel"] = {"id": message.channel}
             body["message"] = message.as_slack()
+            body["state"] = {
+                "values": {
+                    block["block_id"]: {
+                        e["action_id"]: {
+                            "type": "checkboxes",
+                            "selected_options": [
+                                o
+                                for o in e.get("initial_options", [])
+                                if o["value"] not in untick
+                            ],
+                        }
+                        for e in block["elements"]
+                        if e["type"] == "checkboxes"
+                    }
+                    for block in blocks
+                    if block["type"] == "actions" and "block_id" in block
+                }
+            }
             body["container"] = {"type": "message", "channel_id": message.channel}
         else:
             body["container"] = {"type": "view"}

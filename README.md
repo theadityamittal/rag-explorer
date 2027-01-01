@@ -9,7 +9,7 @@ When someone joins your Slack workspace, Sherpa says hello, asks which role they
 
 Each organization runs its own copy, on a computer that stays on, with an AI model on that same computer or a cloud service of its choice. There's no server to rent and nobody else holds your data.
 
-> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one, on a Mac with a local model and Chroma. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
+> **Status:** new, and not yet used by real volunteers. It has run in one real Slack workspace, a test one, on a Mac with Chroma, first with a local model and then with Gemini. Beyond that it's tested against a stand-in for Slack, described [below](#how-its-tested).
 
 See what a conversation looks like, with no keys and no Slack:
 
@@ -93,6 +93,8 @@ docker compose run --rm sherpa eval
 ```
 
 A model should pass nine in ten, and every one about safety and about admitting it doesn't know. The same command tests how well the model spots its own false claims.
+
+**Changing the model later** is safe to try. The one you have goes on answering while the new one takes this test, with questions from your own handbook if you've picked some. It takes over only if it passes, or if a coordinator says so in Slack. [How that works](docs/how-it-works.md#changing-the-model).
 
 <details>
 <summary><b>A backup for when the AI fails</b></summary>
