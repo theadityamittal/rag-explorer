@@ -289,7 +289,9 @@ def model_tested(
     ]
     if trial["false_claims"]:
         caught, false = trial["false_claims"]
-        scores.append(f"• {caught} of {false}: spots a reply that claims something untrue")
+        scores.append(
+            f"• {caught} of {false}: spots a reply that claims something untrue"
+        )
     blocks = [text(f"{result}\n" + "\n".join(scores))]
     if trial["misses"]:
         misses = [
