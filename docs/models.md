@@ -44,7 +44,8 @@ The number of cases and the pass mark haven't changed. Two things stay a miss on
 ## Not tested yet
 
 - Any local model with thinking on, and any computer with less memory than 36 GB.
-- Every Gemini and OpenAI model. The code for both is only tested against stand-ins that follow their published format.
+- Gemini 3.5 Flash-Lite, in full. A run with a real key on December 31, 2026 got 8 answers, all 8 right. Google turned the other 43 away because of its limit on requests, so there's no score.
+- Every other Gemini model and every OpenAI model. The code for both is only tested against stand-ins that follow their published format.
 - Models through LiteLLM. Its connection is tested, no model is scored.
 
 Until yours has a score, run the test yourself before volunteers use it.
@@ -57,5 +58,7 @@ docker compose run --rm --entrypoint cat sherpa /data/my-model.json > docs/score
 ```
 
 Without Docker, `.venv/bin/sherpa eval --out docs/scores/my-model.json`. `sherpa eval --compare docs/scores/*.json` prints the table. On a computer with a graphics chip the test takes minutes. The 9B took half an hour on four ordinary processor cores.
+
+**With a free key** the service may limit how many requests you can send. The test then waits and goes on. If too much is turned away, it ends with "No verdict", because a request the model never saw is neither right nor wrong.
 
 If a model falls short, try it with `AI_THINK=on` before giving up on it. It's slower and more careful.
