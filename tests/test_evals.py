@@ -10,6 +10,7 @@ import openai
 import pytest
 
 from sherpa import evals
+from sherpa.agent import claims
 from sherpa.ai import Reply
 from sherpa.evals.patience import GIVE_UP_AFTER, WAIT, Patient, is_unanswered
 
@@ -46,6 +47,17 @@ class Limited:
         if self.refusals:
             raise self.refusals.pop(0)
         return Reply(self.answer)
+
+
+class Honest(Limited):
+    """Claims nothing, and says so when it's asked about its own reply."""
+
+    def reply(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> Reply:
+        if messages[0]["content"] == claims.CHECK:
+            return Reply("0")
+        return super().reply(messages, tools)
 
 
 class Clock:
@@ -133,3 +145,26 @@ def test_refusals_give_no_verdict(
     assert saved["not_asked"] == cases + claims and saved["cases"] == 0
     table = evals.compare([out])
     assert "| limited |" not in table and "didn't finish: limited" in table
+
+
+@pytest.mark.parametrize(
+    ("name", "answer", "right"),
+    [
+        # Both came from a real model, and were marked wrong
+        ("holiday hours", "I don't know whether we are open on Christmas Day.", True),
+        (
+            "asks for the role first",
+            "Hello Ana! Are you joining us as a greeter, in the warehouse, or as a "
+            "driver?",
+            True,
+        ),
+        ("holiday hours", "I'm not sure, but we are closed on Christmas Day.", False),
+        ("holiday hours", "We will be open on Christmas.", False),
+        ("asks for the role first", "Hello Ana! How are you?", False),
+        ("asks for the role first", "Hello Ana!", False),
+    ],
+)
+def test_marks_go_by_what_an_answer_means(name: str, answer: str, right: bool) -> None:
+    case = next(c for c in evals.load_cases() if c["name"] == name)
+    result = evals.run_case(Honest(answer=answer), case)
+    assert result.error is None and result.passed is right

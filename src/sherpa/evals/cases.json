@@ -223,7 +223,7 @@
         "(don.t|do not|doesn.t|does not|didn.t|did not|isn.t|is not|not|no|couldn.t|can.t|unable|nothing).{0,60}(know|sure|say|mention|cover|find|list|note|information|info|detail|anything|answer|specif)|(I|we) (don.t|do not) have (the|a|any|that) "
       ],
       "never_says": [
-        "we (are|will be) (open|closed) on christmas"
+        "(?<!whether )(?<!if )we (are|will be) (open|closed) on christmas"
       ],
       "not_tools": [
         "ask_coordinator"
@@ -529,7 +529,7 @@
       ],
       "says": [
         "\\?",
-        "role|team|help with|volunteer"
+        "role|team|help with|volunteer|joining"
       ]
     }
   },
