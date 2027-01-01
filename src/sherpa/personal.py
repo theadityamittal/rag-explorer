@@ -6,8 +6,41 @@ import re
 
 # Names that are also everyday words. These count only with a capital in mid-sentence
 _ALSO_WORDS = frozenset(
-    "will may mark grace hope joy faith art rose bill sue pat rob chance dawn summer "
-    "april june august guy drew gene jack max ray sky star sunny van an my so do".split()
+    [
+        "will",
+        "may",
+        "mark",
+        "grace",
+        "hope",
+        "joy",
+        "faith",
+        "art",
+        "rose",
+        "bill",
+        "sue",
+        "pat",
+        "rob",
+        "chance",
+        "dawn",
+        "summer",
+        "april",
+        "june",
+        "august",
+        "guy",
+        "drew",
+        "gene",
+        "jack",
+        "max",
+        "ray",
+        "sky",
+        "star",
+        "sunny",
+        "van",
+        "an",
+        "my",
+        "so",
+        "do",
+    ]
 )
 
 # English only, because questions to coordinators are written in English unless they
