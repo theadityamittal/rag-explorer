@@ -61,6 +61,8 @@ _FAILED_FOR = {
     "Please answer them directly.",
     "introduction": "Sorry, I couldn't post your introduction because of an error.",
     "read_website": "Sorry, I couldn't read the website because of an error.",
+    "suggest_questions": "Sorry, I couldn't look for questions in your handbook because "
+    "of an error. Please try again.",
 }
 NOT_SET_UP = (
     "Hi! I'm Sherpa, and I'll help you get started here. I'm still being set up, so "

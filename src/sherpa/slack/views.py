@@ -261,13 +261,18 @@ def model_tested(
     name, state = escape(trial["name"]), trial["state"]
     if state == "unclear":
         now = f"I'm still using {escape(in_use)}." if is_kept else ""
+        turned_away = (
+            f"Its service turned away {_count(trial['not_asked'], 'question')}. "
+            if trial["not_asked"]
+            else ""
+        )
         return [
             text(
-                f"I couldn't finish testing the AI model {name}. Its service turned "
-                f"away {_count(trial['not_asked'], 'question')}, so I can't say how "
-                f"good it is. {now}".strip()
+                f"I couldn't finish testing the AI model {name}, so I can't say how good "
+                f"it is. {turned_away}{now}".strip()
             ),
             _small(escape(trial["why"]) or "It gave no reason."),
+            *_gone(trial),
             _actions(*_after_test(trial, is_kept=is_kept)),
         ]
     result = (
@@ -284,20 +289,14 @@ def model_tested(
     ]
     if trial["false_claims"]:
         caught, false = trial["false_claims"]
-        scores.append(f"• {caught} of {false}: notices when a reply claims too much")
+        scores.append(f"• {caught} of {false}: spots a reply that claims something untrue")
     blocks = [text(f"{result}\n" + "\n".join(scores))]
     if trial["misses"]:
         misses = [
             f"• {escape(what)} ({escape(kind)})" for kind, what in trial["misses"]
         ]
         blocks.append(text("*What went wrong*\n" + "\n".join(misses)))
-    if trial.get("gone"):
-        blocks.append(
-            _small(
-                f"I left out {_count(trial['gone'], 'question')} of yours, because the "
-                "answer isn't in your handbook any more."
-            )
-        )
+    blocks += _gone(trial)
     if not has_questions:
         blocks.append(
             _small("None of this was about your own handbook. You can add that.")
@@ -306,6 +305,17 @@ def model_tested(
     if not has_questions:
         buttons.append(_button("Add our own questions", "suggest_questions"))
     return [*blocks, *([_actions(*buttons)] if buttons else [])]
+
+
+def _gone(trial: dict[str, Any]) -> list[Block]:
+    if not trial.get("gone"):
+        return []
+    return [
+        _small(
+            f"I left out {_count(trial['gone'], 'question')} of yours, because the "
+            "answer isn't in your handbook any more."
+        )
+    ]
 
 
 def _after_test(trial: dict[str, Any], *, is_kept: bool) -> list[Block]:
@@ -336,8 +346,8 @@ def suggested_questions(job_id: int, found: list[dict[str, str]]) -> list[Block]
     ]
     return [
         text(
-            "I found these in your handbook. Any AI model has to get most of the ones "
-            "you pick right before I use it. Is the answer under each one correct?"
+            "I found these in your handbook. A new AI model has to get at least four "
+            "in five of the ones you pick right before I use it. Is the answer under each one correct?"
         ),
         text(listed),
         {

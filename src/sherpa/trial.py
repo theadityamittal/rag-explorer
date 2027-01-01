@@ -67,12 +67,15 @@ class Switch:
         self._model = self._answers_by(self._new, settings.ai_think)
         if self._old:
             # It goes on thinking, or not, as it did. And if it's the one that broke
-            # down, an answer from a model that's still being tested beats none
+            # down, an answer from a model that's still being tested beats none. One
+            # that failed the test doesn't get that chance
             goes_to = self._new.goes_to
             self._model = WithBackup(
                 self._answers_by(self._old, store.get(IN_USE)["think"]),
                 self._model,
-                is_allowed=lambda: places.allowed(goes_to),
+                is_allowed=lambda: (
+                    places.allowed(goes_to) and self.trial().get("state") == "waiting"
+                ),
             )
         self._show_places()
 
@@ -87,7 +90,7 @@ class Switch:
         if not is_new:
             if store.get(TRIAL, {}).get("id") != _id(new):
                 store.set(TRIAL, {})  # they went back to the one in use
-            store.set(IN_USE, _without_key(new, self._settings.ai_think))
+            store.set(IN_USE, _without_key(new, self._settings))
             return None
         old = _with_key(saved, self._settings)
         if store.get(TRIAL, {}).get("id") != _id(new):
@@ -99,7 +102,7 @@ class Switch:
                 saved["name"],
                 new.name,
             )
-            store.set(IN_USE, _without_key(new, self._settings.ai_think))
+            store.set(IN_USE, _without_key(new, self._settings))
         return old
 
     # --- Answering -------------------------------------------------------------
@@ -119,9 +122,8 @@ class Switch:
 
     def _is_busy(self) -> bool:
         with self._lock:
-            return (
-                self._answering > 0 or time.monotonic() - self._last_answer < QUIET
-            ) and self._last_answer > 0
+            ago = time.monotonic() - self._last_answer
+            return self._answering > 0 or (self._last_answer > 0 and ago < QUIET)
 
     # --- What's going on -------------------------------------------------------
 
@@ -156,7 +158,7 @@ class Switch:
 
     def use_new(self) -> None:
         """From the next message on."""
-        self._store.set(IN_USE, _without_key(self._new, self._settings.ai_think))
+        self._store.set(IN_USE, _without_key(self._new, self._settings))
         with self._lock:
             self._model = self._answers_by(self._new, self._settings.ai_think)
             self._old = None
@@ -167,8 +169,10 @@ class Switch:
         if name != self._new.name:
             return False
         if self.is_kept:
-            self._store.set(TRIAL, {**self.trial(), "state": "chosen"})
+            # In this order, so that a stop in between only means another test
+            result = self.trial()
             self.use_new()
+            self._store.set(TRIAL, {**result, "state": "chosen"})
         return True
 
     def test_again(self) -> None:
@@ -213,15 +217,17 @@ class Switch:
             if self._stopping.is_set():
                 return
             logger.info("The test of %s: %s", self._new.name, result["state"])
-            self._store.set(TRIAL, {**self.trial(), **result})
             if result["state"] == "passed":
-                self.use_new()
+                self.use_new()  # first, so that a stop in between means another test
+            self._store.set(TRIAL, {**self.trial(), **result})
             self._on_result()
         except StoppedError:
             return
         except Exception:
-            # It's still waiting, so the next look tries again
             logger.exception("The test of %s broke off", self._new.name)
+            broken = {"state": "unclear", "not_asked": 0, "why": "An error of my own."}
+            self._store.set(TRIAL, {**self.trial(), **broken})
+            self._on_result()
         finally:
             self._store.close()  # this thread's own connection
 
@@ -306,15 +312,18 @@ def _id(choice: Choice) -> str:
     return f"{choice.name} at {choice.base_url}" if is_elsewhere else choice.name
 
 
-def _without_key(choice: Choice, think: str) -> dict[str, Any]:
+def _without_key(choice: Choice, settings: Settings) -> dict[str, Any]:
     return {
         "id": _id(choice),
         "name": choice.name,
         "provider": choice.provider,
         "model": choice.model,
-        "base_url": None if choice.provider == "ollama" else choice.base_url,
+        # Ollama's usual address changes when Sherpa moves into Docker
+        "base_url": settings.ai_base_url or None
+        if choice.provider == "ollama"
+        else choice.base_url,
         "had_key": bool(choice.api_key),
-        "think": think,
+        "think": settings.ai_think,
     }
 
 
@@ -327,8 +336,7 @@ def _with_key(saved: dict[str, Any], settings: Settings) -> Choice | None:
     s, key = settings, ""
     base_url = saved["base_url"]
     if saved["provider"] == "ollama":
-        is_named = s.ai_provider == "ollama" and s.ai_base_url
-        base_url = s.ai_base_url if is_named else s.ollama_url
+        base_url = base_url or s.ollama_url
     if saved["had_key"]:
         # The same service still goes by the same key
         for provider, model, url, its_key in (

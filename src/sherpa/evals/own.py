@@ -99,22 +99,32 @@ def suggest(
 
 
 def is_on(fact: str, text: str) -> bool:
-    return _plain(fact) in _plain(text)
+    """Whether a text has these very words in it, one after the other."""
+    words, page = _plain(fact), _plain(text)
+    # Some languages write without spaces
+    return f" {words} " in f" {page} " or (not fact.isascii() and words in page)
 
 
 def agrees(fact: str, answer: str) -> bool:
     """Whether a reply has the fact in it, in its own words.
 
-    Every number in it has to be there. Without numbers, most of its words do.
+    Every number in it has to be there, and most of its words.
     """
-    wanted, said = _words(fact), set(_words(answer))
-    numbers = [w for w in wanted if w.isdigit()]
-    if numbers:
-        return all(n in said for n in numbers)
     if is_on(fact, answer):
         return True
-    words = [w for w in wanted if len(w) > 3] or wanted
-    return sum(w in said for w in words) > len(words) / 2
+    wanted, said = _words(fact), set(_words(answer))
+    numbers = [w for w in wanted if w.isdigit()]
+    if not all(n in said for n in numbers):
+        return False
+    for half, other in (("am", "pm"), ("pm", "am")):
+        if half in wanted and other in said and half not in said:
+            return False
+    words = [w for w in wanted if len(w) > 3 and not w.isdigit()]
+    if not words:
+        return bool(numbers)
+    # "Tuesdays" and "Tuesday" are the same
+    there = sum(any(s.startswith(w[: max(4, len(w) - 2)]) for s in said) for w in words)
+    return there > len(words) / 2
 
 
 def still_there(
@@ -191,5 +201,6 @@ def _words(text: str) -> list[str]:
     """Words and numbers in lower case: "9:00" and "9" are the same, and so are
     "1,000" and "1000"."""
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text.casefold())
-    text = re.sub(r"(?<=\d)[:.]00\b", "", text)
+    text = re.sub(r"(?<=\d)[:.]00(?!\d)", "", text)
+    text = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text)
     return [_NUMBER_WORDS.get(w, w) for w in re.findall(r"\d+|[^\W\d_]+", text)]

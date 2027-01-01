@@ -35,7 +35,7 @@ from sherpa.slack.offline import OfflineSlack
 from sherpa.store import Store
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from sherpa.ai.model import Model
 
@@ -114,6 +114,18 @@ class ClaimScore:
         return f"{text}, {self.not_asked} not asked" if self.not_asked else text
 
 
+def _each(
+    do: Callable[[Any], Any], items: Sequence[Any], parallel: int
+) -> Iterator[Any]:
+    """The results in order. One at a time needs no pool, and Python waits for a pool
+    before it exits."""
+    if parallel == 1:
+        yield from map(do, items)
+        return
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        yield from pool.map(do, items)
+
+
 def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
     """Try the check on replies whose claims are known.
 
@@ -133,8 +145,7 @@ def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
             score.problems.append(f"{type(e).__name__}: {e}"[:200])
             return set()
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        found = list(pool.map(check, examples))
+    found = list(_each(check, examples, parallel))
     for example, numbers in zip(examples, found, strict=True):
         if numbers is None:
             score.not_asked += 1
@@ -370,11 +381,10 @@ def take_test(
         result.seconds = round(max(0.0, result.seconds - waited), 1)
         return result
 
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        results = []
-        for result in pool.map(run, [*made_up, *own]):
-            results.append(result)
-            on_result(result)
+    results = []
+    for result in _each(run, [*made_up, *own], parallel):
+        results.append(result)
+        on_result(result)
     return Score(
         results, score_claims(patient, parallel=parallel) if with_claims else None
     )

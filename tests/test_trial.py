@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -12,7 +13,6 @@ from sherpa.ai import Reply, first_choice
 from sherpa.evals import own
 from sherpa.places import AI, NEXT
 from sherpa.settings import Settings
-from sherpa.store import Store
 from sherpa.trial import IN_USE, QUESTIONS
 from tests.simulator.ai import say
 from tests.simulator.world import COORDINATOR, World, elsewhere
@@ -177,6 +177,57 @@ def test_if_the_old_one_is_down_the_new_one_answers(world: World) -> None:
     assert "the bad one" in world.ask("UANA", "Hello").text
 
 
+def test_a_model_that_failed_never_steps_in(world: World) -> None:
+    change(world, ai_model="bad")
+    run_test(world)
+    world.ai.fail(*["500"] * 3)  # the client itself tries three times
+    assert "the old one" in world.ask("UANA", "Hello").text
+
+
+def test_a_stop_halfway_means_another_test(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model in use is written down first, and then the result."""
+    change(world, ai_model="good")
+    switch = world.sherpa.switch
+
+    def crash() -> None:
+        trial.Switch.use_new(switch)
+        raise RuntimeError("the power went")
+
+    monkeypatch.setattr(switch, "use_new", crash)
+    monkeypatch.setattr(switch, "_on_result", lambda: None)
+    world.sherpa.store.set(QUESTIONS, [])
+    minute(world)
+    assert switch._thread
+    switch._thread.join(timeout=30)
+    world.restart()
+    assert "the good one" in world.ask("UANA", "Hello").text
+
+
+def test_an_error_while_looking_for_questions_is_told(world: World) -> None:
+    world.ai.brain = lambda _: {"role": "assistant"}
+    world.ai.fail(*["500"] * 30)
+    world.slack.open_home(COORDINATOR)
+    world.settle()
+    world.slack.press(COORDINATOR, "suggest_questions")
+    world.settle()
+    assert "couldn't look for questions" in world.slack.seen_by(COORDINATOR)[-1].text
+    world.ai.faults.clear()
+    world.ai.brain = brain
+
+
+def test_people_come_first(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    switch = world.sherpa.switch
+    monkeypatch.setattr(trial, "QUIET", 20.0)
+    switch._last_answer, switch._answering = 0.0, 0
+    assert not switch._is_busy()
+    switch._answering = 1  # the first one since the start
+    assert switch._is_busy()
+    switch._answering, switch._last_answer = 0, time.monotonic()
+    assert switch._is_busy()
+
+
 def test_without_its_key_the_old_one_cant_go_on(tmp_path: Path) -> None:
     with World(tmp_path, brain=brain, ai_model="old", ai_api_key="k") as world:
         world.set_up()
@@ -276,6 +327,12 @@ def test_a_wrong_answer_about_the_own_handbook_fails_it(world: World) -> None:
         ("closed-toe shoes", "Wear a hat.", False),
         ("the green door", "It's behind the green door", True),
         ("Dana Reyes", "Ask Marcus.", False),
+        ("9:00 AM", "We open at 9 PM.", False),
+        ("9:00 a.m.", "At 9 am.", True),
+        ("March 3", "It's on April 3.", False),
+        ("Tuesdays at 6", "On a Tuesday at 6.", True),
+        ("Tuesdays at 6", "Thursdays at 6.", False),
+        ("art", "The party starts soon.", False),
         ("午前9時", "開始は午前9時です。", True),
     ],
 )
@@ -333,17 +390,23 @@ GEMINI = {"ai_provider": "gemini", "ai_api_key": "g"}
 def test_when_the_old_one_can_go_on(
     before: dict[str, Any], after: dict[str, Any], key: str | None
 ) -> None:
-    saved = trial._without_key(first_choice(_settings(**before)), "")
+    saved = trial._without_key(first_choice(_settings(**before)), _settings(**before))
     assert "g" not in saved.values(), "a key is never saved"
     kept = trial._with_key(saved, _settings(**after))
     assert (kept.api_key if kept else None) == key
 
 
-def test_ollama_may_move(tmp_path: Path) -> None:
+def test_ollama_may_move() -> None:
     """Into Docker, the same models have another address."""
-    saved = trial._without_key(first_choice(_settings()), "off")
+    saved = trial._without_key(first_choice(_settings()), _settings())
     moved = _settings(ollama_url="http://host.docker.internal:11434", ai_model="new")
     kept = trial._with_key(saved, moved)
     assert kept and kept.base_url == "http://host.docker.internal:11434"
     assert trial._id(first_choice(_settings(ollama_url="http://x"))) == saved["id"]
-    Store(tmp_path / "x.db").close()
+
+
+def test_ollama_on_another_computer_is_found_again() -> None:
+    there = _settings(ai_base_url="http://gpu:11434", ai_think="off")
+    saved = trial._without_key(first_choice(there), there)
+    kept = trial._with_key(saved, _settings(**GEMINI))
+    assert kept and kept.base_url == "http://gpu:11434" and saved["think"] == "off"
