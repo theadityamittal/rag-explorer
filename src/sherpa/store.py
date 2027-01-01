@@ -50,9 +50,65 @@ SHOWN = 20  # messages of a conversation that the model is shown
 RARE = 0.05  # a word is rare when it's in fewer than this part of the passages
 
 _STOP_WORDS = frozenset(
-    "a an and any are as at be by can could did do does for from get have how i if in "
-    "is it me my no not of on or our should so some that the their them there they "
-    "this to us was we what when where which who why will with would you your".split()
+    [
+        "a",
+        "an",
+        "and",
+        "any",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "get",
+        "have",
+        "how",
+        "i",
+        "if",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "no",
+        "not",
+        "of",
+        "on",
+        "or",
+        "our",
+        "should",
+        "so",
+        "some",
+        "that",
+        "the",
+        "their",
+        "them",
+        "there",
+        "they",
+        "this",
+        "to",
+        "us",
+        "was",
+        "we",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+    ]
 )
 
 
@@ -1348,8 +1404,24 @@ class Store:
 
 
 _PERSON_COLUMNS = frozenset(
-    "name time_zone state channel_id role language facts last_heard_at check_ins "
-    "checked_in_at check_ins_off joined_at finished_at forget_before playbook playbook_left".split()
+    [
+        "name",
+        "time_zone",
+        "state",
+        "channel_id",
+        "role",
+        "language",
+        "facts",
+        "last_heard_at",
+        "check_ins",
+        "checked_in_at",
+        "check_ins_off",
+        "joined_at",
+        "finished_at",
+        "forget_before",
+        "playbook",
+        "playbook_left",
+    ]
 )
 
 _SLOTS = (

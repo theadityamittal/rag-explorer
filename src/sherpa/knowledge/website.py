@@ -33,9 +33,24 @@ USER_AGENT = "SherpaBot/1.0 (+https://github.com/theadityamittal/sherpa)"
 _NOT_CONTENT = ("nav", "script", "style", "noscript", "template", "form", "svg")
 _HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _BLOCKS = (*_HEADINGS, "p", "li", "td", "th", "dt", "dd", "blockquote", "address")
-_SKIP_ENDINGS = (
-    ".jpg .jpeg .png .gif .webp .svg .mp4 .mp3 .zip .doc .docx .xls .xlsx .ppt .pptx .ics"
-).split()
+_SKIP_ENDINGS = [
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".mp4",
+    ".mp3",
+    ".zip",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".ics",
+]
 
 
 class WebsiteError(Exception):
