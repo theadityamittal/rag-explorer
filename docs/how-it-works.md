@@ -61,6 +61,8 @@ All of it is marked by code: which tools ran, with what, whether a fact from the
 
 **Your own questions.** On the Home tab, a coordinator presses "Add our own questions". The model in use suggests up to eight, each with an answer that code has found on the page word for word. The coordinator unticks the ones that are wrong. A new model has to get at least four in five of the rest right. If a page goes, its questions are left out, and the result says so. To test the model you already use, press "Test the AI".
 
+**With a free key** the service may refuse to go on, for a minute or for the day. Sherpa slows down to what gets through. If that isn't enough, it pauses the test, tells a coordinator why in the service's own words, and goes on every hour where it was. The answers it has are kept, so a test can take a day and nobody has to watch it. After two days without a single new answer it stops trying.
+
 **What it doesn't do.** It doesn't judge the answers that volunteers get from day to day. Volunteers can rate those, and the Monday summary counts the ratings. It also can't tell when a service changes a model and keeps its name, or when Ollama downloads a newer version under the same one. "Test the AI" is for that.
 
 **When the old one can't go on.** The first start after an update from a version without this test takes the model in the settings as the one in use. So update first, and change the model after that. Sherpa never saves a key anywhere but in your settings. So if the old model needs a key that's no longer there, the new one answers from the start, and the test only reports. If the old one breaks down during the test, the new one answers meanwhile. One that failed the test doesn't.

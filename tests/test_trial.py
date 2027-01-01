@@ -80,7 +80,12 @@ def minute(world: World) -> None:
 
 def run_test(world: World) -> Message:
     """Let the minute pass, wait for the test, and return what the coordinator reads."""
-    minute(world)
+    world.pass_time(minutes=1)
+    return again(world)
+
+
+def again(world: World) -> Message:
+    look(world.sherpa.switch, world.sherpa.services.search)
     thread = world.sherpa.switch._thread
     assert thread
     thread.join(timeout=30)
@@ -142,19 +147,63 @@ def test_an_old_card_cant_switch_to_another_model(world: World) -> None:
     assert world.sherpa.switch.is_kept
 
 
-def test_a_service_that_turns_it_away_gets_another_try(
+def test_a_limit_pauses_it_and_it_goes_on_by_itself(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sherpa.evals.patience.GIVE_UP_AFTER", 0.0)
     change(world, ai_model="good")
-    world.ai.fail(*["429"] * 50)
-    told = run_test(world)
+    world.ai.requests.clear()
+    world.ai.fail("ok", "ok", "ok", "ok", *["429"] * 50)
+    told = str(run_test(world).blocks)
+    assert "its test is paused at" in told and "simulated" in told
+    assert "compatible/old goes on answering meanwhile" in told
+    done = world.sherpa.switch.trial()["done"]
+    assert done == 1 + 131, "one of two situations, and the pretended claims"
+    world.ai.faults.clear()
+    world.slack.open_home(COORDINATOR)
+    world.settle()
+    assert f"{done} of {done + 1} done" in str(world.slack.homes[COORDINATOR])
+
+    world.restart()
+    count = len(world.slack.seen_by(COORDINATOR))
+    minute(world)
+    assert world.sherpa.switch._thread is None, "not before an hour has passed"
+    world.pass_time(hours=1)
+    world.ai.faults = ["429"] * 50
+    again(world)
+    assert len(world.slack.seen_by(COORDINATOR)) == count, "told once"
+
+    world.ai.faults.clear()
+    world.pass_time(hours=1)
+    world.ai.requests.clear()
+    assert "passed the test" in str(again(world).blocks)
+    asked = [r["messages"][1]["content"] for r in world.ai.requests]
+    assert asked and not any("park" in a for a in asked), "only what was missing"
+    assert "the good one" in world.ask("UANA", "Hello").text
+
+
+def test_it_gives_up_when_nothing_comes_of_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sherpa.evals.patience.GIVE_UP_AFTER", 0.0)
+    change(world, ai_model="good")
+    world.ai.faults = ["429"] * 500
+    run_test(world)
+    world.pass_time(hours=49)
+    told = again(world)
     assert "couldn't finish testing" in str(told.blocks)
     world.ai.faults.clear()
-    assert "the old one" in world.ask("UANA", "Hello").text
     world.slack.press(COORDINATOR, "test_model", message=told)
     world.settle()
     assert "passed the test" in str(run_test(world).blocks)
+
+
+def test_a_wrong_key_isnt_tried_every_hour(world: World) -> None:
+    change(world, ai_model="good")
+    world.ai.faults = ["401"] * 50
+    told = str(run_test(world).blocks)
+    world.ai.faults.clear()
+    assert "couldn't finish testing" in told and "simulated" in told
 
 
 def test_going_back_ends_the_trial(world: World) -> None:

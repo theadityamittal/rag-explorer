@@ -823,7 +823,7 @@ class Jobs:
     def do_model_tested(self, job: Job) -> None:
         """Tell a coordinator how the new model did, and what happens now."""
         switch, trial = self._s.switch, self._s.switch.trial()
-        if trial.get("state") not in ("passed", "failed", "unclear"):
+        if trial.get("state") not in ("passed", "failed", "paused", "unclear"):
             return  # the settings have changed again
         self._slack.post_once(
             key=f"job:{job.key}",

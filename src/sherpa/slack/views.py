@@ -259,6 +259,18 @@ def model_tested(
 ) -> list[Block]:
     """How a model did on the test, and what a coordinator can do about it."""
     name, state = escape(trial["name"]), trial["state"]
+    if state == "paused":
+        meanwhile = f"{escape(in_use)} goes on answering meanwhile." if is_kept else ""
+        return [
+            text(
+                f"{escape(trial['why'])}\n\nThat's from the service of the AI model "
+                f"{name}, so its test is paused at {trial['done']} of {trial['of']} "
+                "questions. I go on by myself when it lets me, and tell you the "
+                f"result. {meanwhile}".strip()
+            ),
+            *_gone(trial),
+            _actions(*_after_test(trial, is_kept=is_kept)),
+        ]
     if state == "unclear":
         now = f"I'm still using {escape(in_use)}." if is_kept else ""
         turned_away = (
@@ -333,7 +345,8 @@ def _after_test(trial: dict[str, Any], *, is_kept: bool) -> list[Block]:
             "Use it",
         ),
     )
-    return [_button("Test again", "test_model"), *([anyway] if is_kept else [])]
+    again = "Go on now" if trial["state"] == "paused" else "Test again"
+    return [_button(again, "test_model"), *([anyway] if is_kept else [])]
 
 
 def suggested_questions(job_id: int, found: list[dict[str, str]]) -> list[Block]:
@@ -578,9 +591,14 @@ def _tested(trial: dict[str, Any], questions: int) -> str:
         "passed": "passed",
         "failed": "not passed",
         "chosen": "not passed, and a coordinator chose it anyway",
+        "paused": "paused, because the AI's service limits requests",
         "unclear": "couldn't be finished",
     }[state]
-    score = f", {trial['passed']} of {trial['asked']}" if "asked" in trial else ""
+    score = ""
+    if state == "paused":
+        score = f", {trial['done']} of {trial['of']} done"
+    elif "asked" in trial:
+        score = f", {trial['passed']} of {trial['asked']}"
     return f"{words}{score}, {own}"
 
 

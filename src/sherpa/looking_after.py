@@ -73,7 +73,8 @@ def status(settings: Settings, *, now: datetime | None = None) -> str:
     if in_use := store.get(IN_USE):
         lines.append(f"AI model in use: {in_use['name']}")
     if trial := store.get(TRIAL):
-        lines.append(f"Test of {trial['name']}: {trial['state']}")
+        done = f", {trial['done']} of {trial['of']} done" if "done" in trial else ""
+        lines.append(f"Test of {trial['name']}: {trial['state']}{done}")
     if problem := store.get("search_problem", ""):
         lines.append(f"Search by meaning is off: {problem}")
     if backups := _backups(settings):

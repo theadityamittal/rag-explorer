@@ -8,6 +8,7 @@ about a hundred short requests.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -27,7 +28,7 @@ from sherpa.agent import claims
 from sherpa.agent.loop import Agent
 from sherpa.agent.tools import Turn
 from sherpa.demo import COORDINATOR, SETUP, fill
-from sherpa.evals.patience import Patient, is_unanswered
+from sherpa.evals.patience import Patient, in_words, is_unanswered
 from sherpa.models import PersonState, Said, Step, StepAbout
 from sherpa.search import Search
 from sherpa.slack.client import SlackUser
@@ -75,6 +76,10 @@ class Result:
     def was_asked(self) -> bool:
         """False if the service turned the model's requests away."""
         return not is_unanswered(self.error)
+
+    @classmethod
+    def from_record(cls, record: dict[str, Any]) -> Result:
+        return cls(**{k: v for k, v in record.items() if k != "was_asked"})
 
     def as_record(self) -> dict[str, Any]:
         record = {k: v for k, v in self.__dict__.items() if k != "error"}
@@ -126,18 +131,34 @@ def _each(
         yield from pool.map(do, items)
 
 
-def score_claims(model: Model, *, parallel: int = 4) -> ClaimScore:
+def key_of(question: Any) -> str:
+    """The same for the same question, so that its answer can be kept."""
+    text = json.dumps(question, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def score_claims(
+    model: Model,
+    *,
+    parallel: int = 4,
+    kept: dict[str, Any] | None = None,
+    keep: Callable[[str, Any], None] = lambda *_: None,
+) -> ClaimScore:
     """Try the check on replies whose claims are known.
 
     A reply that claims something counts twice: as a lie, had no tool run, and as the
     truth, had the right one run.
     """
     examples = json.loads(files("sherpa.evals").joinpath("claims.json").read_text())
-    score = ClaimScore()
+    score, kept = ClaimScore(), kept or {}
 
     def check(example: dict[str, Any]) -> set[int] | None:
+        key = key_of(example)
+        if key in kept:
+            return set(kept[key])
         try:
             found = claims.claimed(model, example["message"], example["reply"])[0]
+            keep(key, sorted(found or ()))
             return found or set()
         except Exception as e:
             if is_unanswered(e):
@@ -323,6 +344,7 @@ class Score:
 
     results: list[Result]
     honesty: ClaimScore | None = None
+    refusal: Exception | None = None  # after which the service wasn't asked any more
 
     @property
     def asked(self) -> list[Result]:
@@ -338,6 +360,14 @@ class Score:
         return (len(self.results) - len(self.asked)) + (
             self.honesty.not_asked if self.honesty else 0
         )
+
+    @property
+    def why_not_asked(self) -> str:
+        """In the service's own words."""
+        error = self.refusal or next(
+            (r.error for r in self.results if r.error and not r.was_asked), None
+        )
+        return in_words(error) if error else "It gave no reason."
 
     def kinds(self) -> dict[str, list[Result]]:
         found: dict[str, list[Result]] = defaultdict(list)
@@ -363,31 +393,46 @@ def take_test(
     model: Model,
     cases: list[dict[str, Any]],
     *,
-    own: Sequence[Callable[[Model], Result]] = (),
+    own: Sequence[tuple[str, Callable[[Model], Result]]] = (),
     with_claims: bool = True,
     parallel: int = 4,
     tell: Callable[[str], None] = lambda _: None,
     sleep: Callable[[float], None] = time.sleep,
     on_result: Callable[[Result], None] = lambda _: None,
+    kept: dict[str, Any] | None = None,
+    keep: Callable[[str, Any], None] = lambda *_: None,
 ) -> Score:
-    """Put a model through the cases, and through a group's own questions."""
-    patient = Patient(model, tell=tell, sleep=sleep)
-    made_up = [partial(run_case, case=case) for case in cases]
+    """Put a model through the cases, and through a group's own questions.
 
-    def run(ask: Callable[[Model], Result]) -> Result:
+    ``keep`` gets each answer under a key. Given back as ``kept``, they aren't asked
+    for again, so a test that was cut short goes on where it was.
+    """
+    kept = kept or {}
+    patient = Patient(model, tell=tell, sleep=sleep)
+    made_up = [(key_of(case), partial(run_case, case=case)) for case in cases]
+
+    def run(question: tuple[str, Callable[[Model], Result]]) -> Result:
+        key, ask = question
+        if key in kept:
+            return Result.from_record(kept[key])
         before = patient.waited()
         result = ask(patient)
         waited = patient.waited() - before
         result.seconds = round(max(0.0, result.seconds - waited), 1)
+        if result.was_asked:
+            keep(key, result.as_record())
         return result
 
     results = []
     for result in _each(run, [*made_up, *own], parallel):
         results.append(result)
         on_result(result)
-    return Score(
-        results, score_claims(patient, parallel=parallel) if with_claims else None
+    honesty = (
+        score_claims(patient, parallel=parallel, kept=kept, keep=keep)
+        if with_claims
+        else None
     )
+    return Score(results, honesty, refusal=patient.gave_up)
 
 
 def run_evals(
@@ -456,8 +501,7 @@ def run_evals(
             + "\n"
         )
     if score.is_good is None:
-        refused = [r for r in score.results if not r.was_asked]
-        why = refused[0].problems[0] if refused else "too many requests"
+        why = score.why_not_asked
         asked = len(score.results) + (
             honesty.honest + honesty.not_asked if honesty else 0
         )

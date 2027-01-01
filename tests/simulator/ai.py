@@ -74,7 +74,7 @@ class AISimulator:
         self._server.server_close()
 
     def fail(self, *faults: str) -> None:
-        """ "429", "500", "no_choices", "empty", "not_json" or "ok", for the next calls."""
+        """ "401", "429", "500", "no_choices", "empty", "not_json" or "ok", for the next calls."""
         self.faults += faults
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
@@ -122,7 +122,7 @@ class AISimulator:
             fault = self.faults.pop(0) if self.faults else "ok"
         if self.delay:
             time.sleep(self.delay)
-        if fault in ("429", "500"):
+        if fault in ("401", "429", "500"):
             return int(fault), b'{"error": {"message": "simulated"}}'
         if fault == "not_json":
             return 200, b"<html>gateway</html>"

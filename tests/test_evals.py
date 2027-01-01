@@ -12,7 +12,13 @@ import pytest
 from sherpa import evals
 from sherpa.agent import claims
 from sherpa.ai import Reply
-from sherpa.evals.patience import GIVE_UP_AFTER, WAIT, Patient, is_unanswered
+from sherpa.evals.patience import (
+    GIVE_UP_AFTER,
+    WAIT,
+    Patient,
+    in_words,
+    is_unanswered,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -24,12 +30,15 @@ def refused(
     message: str = "Too many", *, status: int = 429, after: str = ""
 ) -> openai.APIStatusError:
     """The error that the real client raises."""
+    body = None
+    if message.startswith("["):  # as Google sends it, and the client hides it
+        body, message = json.loads(message), f"Error code: {status}"
     response = httpx.Response(
         status,
         headers={"retry-after": after} if after else {},
         request=httpx.Request("POST", "https://ai.example.com"),
     )
-    return openai.APIStatusError(message, response=response, body=None)
+    return openai.APIStatusError(message, response=response, body=body)
 
 
 class Limited:
@@ -81,6 +90,7 @@ class Clock:
         (refused('{"retryDelay": "36.5s"}'), 36.5),
         (refused("Please retry in 12s."), 12),
         (refused(after="99999"), 90),
+        (refused('[{"error": {"details": [{"retryDelay": "41s"}]}}]'), 41),
     ],
 )
 def test_it_waits_as_long_as_the_service_asks(error: Exception, seconds: float) -> None:
@@ -97,18 +107,61 @@ def test_it_gives_up_when_nothing_but_refusals_come() -> None:
     patient = clock.around(model)
     with pytest.raises(openai.APIStatusError):
         patient.reply([], [])
-    assert sum(clock.slept) == GIVE_UP_AFTER
+    assert GIVE_UP_AFTER <= sum(clock.slept) < GIVE_UP_AFTER + 90
     asked = model.count
     with pytest.raises(openai.APIStatusError):
         patient.reply([], [])
     assert model.count == asked  # and leaves the service alone after that
 
 
+def test_after_a_refusal_it_slows_down_to_what_went_through() -> None:
+    clock = Clock()
+    model = Limited()
+    patient = clock.around(model)
+    for _ in range(15):
+        patient.reply([], [])
+    assert not clock.slept, "it starts as fast as it can"
+    model.refusals = [refused()]
+    for _ in range(10):
+        patient.reply([], [])
+    assert clock.slept[0] == 61, "a minute after the first one"
+    assert all(4 < s < 5 for s in clock.slept[1:]), "15 a minute is one in four seconds"
+
+
+def test_an_error_of_the_service_gets_two_more_tries() -> None:
+    clock = Clock()
+    hiccups = [refused(status=503), ConnectionError()]
+    assert clock.around(Limited(*hiccups)).reply([], []).text == "0"
+    with pytest.raises(openai.APIStatusError):
+        clock.around(Limited(*[refused(status=503)] * 3)).reply([], [])
+    clock.slept.clear()
+    with pytest.raises(openai.APIStatusError):
+        clock.around(Limited(refused(status=401))).reply([], [])
+    assert not clock.slept, "a wrong key stays wrong"
+
+
+def test_the_reason_is_in_the_services_own_words() -> None:
+    body = [{"error": {"code": 429, "message": "You've used it up.\nTry tomorrow."}}]
+    assert in_words(refused(json.dumps(body))) == "You've used it up. Try tomorrow."
+    assert in_words(refused("Too many")) == "Too many"
+
+
+def test_answers_are_kept_and_not_asked_for_again() -> None:
+    cases = evals.load_cases("small talk") + evals.load_cases("holiday")
+    kept: dict[str, Any] = {}
+    model = Honest(answer="I don't know that, sorry.")
+    first = evals.take_test(model, cases, parallel=1, keep=kept.__setitem__)
+    asked = model.count
+    assert first.is_good is False and len(kept) == len(cases) + 131
+    again = evals.take_test(model, cases, parallel=1, kept=kept)
+    assert model.count == asked
+    assert again.passed == first.passed and again.honesty == first.honesty
+
+
 def test_a_daily_limit_isnt_worth_waiting_for() -> None:
     clock = Clock()
-    patient = clock.around(
-        Limited(refused("quotaId: GenerateRequestsPerDayPerProject"))
-    )
+    quota = '[{"error": {"quotaId": "GenerateRequestsPerDayPerProject"}}]'
+    patient = clock.around(Limited(refused(quota)))
     with pytest.raises(openai.APIStatusError):
         patient.reply([], [])
     assert not clock.slept

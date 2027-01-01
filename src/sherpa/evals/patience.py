@@ -1,7 +1,9 @@
 """Wait when an AI service says it's had enough requests for now.
 
 Free keys allow a few requests a minute, and the test sends hundreds. A refusal says
-nothing about how good the model is, so it must never count as a wrong answer.
+nothing about how good the model is, so it must never count as a wrong answer. Refused
+requests may count toward the limit too, so after the first one the test slows down to
+what the service let through in the last minute.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -18,8 +21,11 @@ if TYPE_CHECKING:
 
     from sherpa.ai.model import Model, Reply
 
+MINUTE = 60.0
 WAIT = 20.0  # seconds, when the service doesn't say how long
 LONGEST_WAIT = 90.0
+LONGEST_GAP = 30.0  # seconds between two requests, once it has slowed down
+HICCUPS = (2.0, 8.0)  # seconds before asking again after an error of the service
 GIVE_UP_AFTER = 300.0  # of nothing but refusals
 
 _DELAY = re.compile(r"retry(?:delay| in)\W{0,6}(\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
@@ -30,6 +36,21 @@ def status_of(error: Exception) -> int:
     """The HTTP status behind an error, or 0."""
     status = getattr(error, "status_code", None)
     return status if isinstance(status, int) else 0
+
+
+def what_it_said(error: Exception) -> str:
+    """All of it. Google's reason is a list, which the client keeps out of the error's
+    own words."""
+    body = getattr(error, "body", None)
+    return f"{error} {body}" if body else str(error)
+
+
+def in_words(error: Exception) -> str:
+    """The sentence in it that's meant for people."""
+    said = what_it_said(error)
+    found = re.search(r"""['"]message['"]: (['"])(.+?)\1[,}]""", said, re.DOTALL)
+    words = found[2] if found else said
+    return " ".join(words.replace("\\n", " ").split())[:300]
 
 
 def is_unanswered(error: Exception | None) -> bool:
@@ -63,9 +84,16 @@ class Patient:
         self._now = now
         self._lock = threading.Lock()
         self._until = 0.0
+        self._gap = 0.0  # between two requests
+        self._let_through: deque[float] = deque()  # in the last minute
         self._refused_since: float | None = None
         self._gave_up: Exception | None = None
         self._mine = threading.local()
+
+    @property
+    def gave_up(self) -> Exception | None:
+        """The refusal after which it stopped asking."""
+        return self._gave_up
 
     def waited(self) -> float:
         """How long this thread has waited so far, to leave out of its timings."""
@@ -75,34 +103,50 @@ class Patient:
     def reply(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> Reply:
+        hiccups = iter(HICCUPS)
         while True:
             self._wait()
             started = self._now()
             try:
                 reply = self._model.reply(messages, tools)
             except Exception as e:
-                if status_of(e) != 429:
+                status = status_of(e)
+                if status == 429:
+                    self._refused(e)
+                elif is_unanswered(e) and (status >= 500 or not status):
+                    seconds = next(hiccups, None)
+                    if seconds is None:
+                        raise
+                    self._pause(seconds)
+                else:
                     raise
                 self._mine.seconds = self.waited() + self._now() - started
-                self._refused(e)
                 continue
             with self._lock:
                 self._refused_since = None
+                self._let_through.append(started)
             return reply
 
+    def _pause(self, seconds: float) -> None:
+        self._sleep(seconds)
+
     def _wait(self) -> None:
-        while True:
+        """Take a turn. Each one is a gap after the one before."""
+        with self._lock:
+            if self._gave_up:
+                raise self._gave_up
+            turn = max(self._until, self._now())
+            self._until = turn + self._gap
+            left = turn - self._now()
+        if left > 0:
+            self._pause(left)
+            self._mine.seconds = self.waited() + left
             with self._lock:
                 if self._gave_up:
                     raise self._gave_up
-                left = self._until - self._now()
-            if left <= 0:
-                return
-            self._sleep(left)
-            self._mine.seconds = self.waited() + left
 
     def _refused(self, error: Exception) -> None:
-        said = str(error)
+        said = what_it_said(error)
         now = self._now()
         with self._lock:
             if self._refused_since is None:
@@ -110,11 +154,22 @@ class Patient:
             if _DAILY.search(said) or now - self._refused_since >= GIVE_UP_AFTER:
                 self._gave_up = error
                 return
-            if self._until > now:  # another thread has just set the wait
+            if self._until > now + self._gap:  # another thread has just set the wait
                 return
-            seconds = min(_asked_for(error, said) or WAIT, LONGEST_WAIT)
+            while self._let_through and self._let_through[0] < now - MINUTE:
+                self._let_through.popleft()
+            # A little slower than what went through, and slower again if that's refused
+            pace = MINUTE / max(1, len(self._let_through)) * 1.1
+            self._gap = min(max(pace, self._gap * 1.5), LONGEST_GAP)
+            # The limit is most likely per minute, so wait for the burst to be over
+            burst = MINUTE - (now - self._let_through[0]) if self._let_through else 0
+            seconds = _asked_for(error, said) or max(WAIT, burst + 1)
+            seconds = min(seconds, LONGEST_WAIT)
             self._until = now + seconds
-        self._tell(f"(the service limits requests, waiting {seconds:.0f} seconds)")
+        self._tell(
+            f"(the service limits requests, waiting {seconds:.0f} seconds, then "
+            f"{self._gap:.0f} seconds between two)"
+        )
 
 
 def _asked_for(error: Exception, said: str) -> float:

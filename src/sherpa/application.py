@@ -85,7 +85,7 @@ class Application:
         web = web_client(settings)
         self.places = Places(self.store, uses(settings))
         self.switch = Switch(
-            settings, self.store, self.places, on_result=self._tell_of_test
+            settings, self.store, self.places, now=now, on_result=self._tell_of_test
         )
         self.places.start()
         model = with_backup(self.switch, settings, self.places)

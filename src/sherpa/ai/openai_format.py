@@ -26,12 +26,16 @@ class OpenAIFormat:
         api_key: str,
         timeout: float,
         think: str = "",
+        retries: int = 2,
     ) -> None:
         self.name = name
         self._model = model
         # The client insists on a key, and a server of your own may not have one
         self._client = OpenAI(
-            api_key=api_key or "none", base_url=base_url, timeout=timeout
+            api_key=api_key or "none",
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=retries,
         )
         self._options: dict[str, Any] = {"reasoning_effort": think} if think else {}
 

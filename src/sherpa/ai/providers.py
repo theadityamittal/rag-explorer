@@ -138,7 +138,10 @@ def choice(
     )
 
 
-def connect(choice: Choice, settings: Settings, *, think: str = "") -> Model:
+def connect(
+    choice: Choice, settings: Settings, *, think: str = "", for_test: bool = False
+) -> Model:
+    """``for_test`` leaves it to the test to ask again, which waits longer first."""
     if choice.provider == "ollama":
         return Ollama(
             name=choice.name,
@@ -149,27 +152,47 @@ def connect(choice: Choice, settings: Settings, *, think: str = "") -> Model:
             think=think,
             api_key=choice.api_key,
         )
-    kind = WithLiteLLM if choice.provider == "litellm" else OpenAIFormat
-    return kind(
+    # "on" and "off" are Ollama's words. Services have levels, each its own
+    think = "" if think in ("on", "off") else think
+    if choice.provider == "litellm":
+        return WithLiteLLM(
+            name=choice.name,
+            model=choice.model,
+            base_url=choice.base_url,
+            api_key=choice.api_key,
+            timeout=choice.timeout,
+            think=think,
+        )
+    return OpenAIFormat(
         name=choice.name,
         model=choice.model,
         base_url=choice.base_url,
         api_key=choice.api_key,
         timeout=choice.timeout,
-        # "on" and "off" are Ollama's words. Services have levels, each its own
-        think="" if think in ("on", "off") else think,
+        think=think,
+        retries=0 if for_test else 2,
     )
 
 
-def ai_model(settings: Settings) -> Model:
+def ai_model(settings: Settings, *, for_test: bool = False) -> Model:
     """The model in the settings, alone, for a test with made-up people."""
     backup_choice(settings)  # not used here, but this says so if it's incomplete
-    return connect(first_choice(settings), settings, think=settings.ai_think)
+    return connect(
+        first_choice(settings), settings, think=settings.ai_think, for_test=for_test
+    )
 
 
-def guarded(choice: Choice, settings: Settings, places: Places, *, think: str) -> Model:
+def guarded(
+    choice: Choice,
+    settings: Settings,
+    places: Places,
+    *,
+    think: str,
+    for_test: bool = False,
+) -> Model:
     """A model that's only asked once its company is allowed."""
-    return Guarded(connect(choice, settings, think=think), choice.goes_to, places)
+    model = connect(choice, settings, think=think, for_test=for_test)
+    return Guarded(model, choice.goes_to, places)
 
 
 def with_backup(first: Model, settings: Settings, places: Places) -> Model:

@@ -3,21 +3,26 @@
 Somebody edits the settings and starts Sherpa again. The model that was in use goes on
 answering, and the new one takes the test in the background: the made-up situations,
 and the questions that a coordinator picked from the handbook. If it passes, it takes
-over. If it doesn't, a coordinator hears why and decides.
+over. If it doesn't, a coordinator hears why and decides. A service that limits
+requests may not get through the test in one go, so it goes on later where it was.
 
 Nothing judges the answers but code, so one model is enough.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sherpa.ai.backup import WithBackup
 from sherpa.ai.providers import PROVIDERS, Choice, first_choice, guarded
 from sherpa.places import AI, NEXT, use
+from sherpa.store import utc_now
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -32,13 +37,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 IN_USE, TRIAL, QUESTIONS = "model_in_use", "model_trial", "handbook_questions"
+ANSWERS = "model_trial_answers"  # those of a test that isn't finished
+ON_TRIAL = ("waiting", "paused")
+TRY_AGAIN = timedelta(hours=1)  # after the service refused to go on
+STUCK_AFTER = timedelta(days=2)  # without a single new answer
+TOO_OLD = timedelta(days=7)
 QUIET = 20.0  # seconds after an answer before the test goes on
 LONGEST_PAUSE = 60.0  # however busy it is
 MOST_MISSES = 12  # shown to a coordinator
 
 
-class StoppedError(Exception):
-    """Sherpa is stopping, so the test starts again next time."""
+class Stopped(BaseException):  # noqa: N818
+    """Sherpa is stopping, so the test goes on next time.
+
+    Not an ``Exception``, because those count as a wrong answer of the model.
+    """
 
 
 class Switch:
@@ -50,11 +63,13 @@ class Switch:
         store: Store,
         places: Places,
         *,
+        now: Callable[[], datetime] = utc_now,
         on_result: Callable[[], None] = lambda: None,
     ) -> None:
         self._settings = settings
         self._store = store
         self._places = places
+        self._now = now
         self._on_result = on_result
         self._lock = threading.Lock()
         self._answering = 0
@@ -74,7 +89,7 @@ class Switch:
                 self._answers_by(self._old, store.get(IN_USE)["think"]),
                 self._model,
                 is_allowed=lambda: (
-                    places.allowed(goes_to) and self.trial().get("state") == "waiting"
+                    places.allowed(goes_to) and self.trial().get("state") in ON_TRIAL
                 ),
             )
         self._show_places()
@@ -176,7 +191,11 @@ class Switch:
         return True
 
     def test_again(self) -> None:
-        if self.trial().get("state") != "waiting":
+        """A whole new test, or the rest of one that isn't finished."""
+        state = self.trial().get("state")
+        if state not in (*ON_TRIAL, "unclear"):
+            self._store.set(ANSWERS, {})
+        if state != "waiting":
             self._ask_for_test(instead_of=self._old.name if self._old else "")
 
     def _ask_for_test(self, *, instead_of: str) -> None:
@@ -194,8 +213,13 @@ class Switch:
 
     def look(self, search: Search) -> None:
         """Once a minute: start a test that's waiting, unless one is running."""
+        trial = self.trial()
+        is_due = trial.get("state") == "waiting" or (
+            trial.get("state") == "paused"
+            and datetime.fromisoformat(trial["again_at"]) <= self._now()
+        )
         if (
-            self.trial().get("state") != "waiting"
+            not is_due
             or not self._places.allowed(self._new.goes_to)
             or (self._thread and self._thread.is_alive())
         ):
@@ -213,15 +237,21 @@ class Switch:
     def _run(self, search: Search) -> None:
         try:
             logger.info("Testing %s", self._new.name)
+            before = self.trial()
             result = self._test(search)
-            if self._stopping.is_set():
-                return
+            if self.trial().get("state") == "chosen":
+                return  # a coordinator didn't wait for the result
+            if result["state"] == "paused":
+                result |= self._when_again(before, result)
             logger.info("The test of %s: %s", self._new.name, result["state"])
             if result["state"] == "passed":
                 self.use_new()  # first, so that a stop in between means another test
-            self._store.set(TRIAL, {**self.trial(), **result})
-            self._on_result()
-        except StoppedError:
+            self._store.set(TRIAL, {**before, **result})
+            if result["state"] not in (*ON_TRIAL, "unclear"):
+                self._store.set(ANSWERS, {})
+            if result["state"] != "paused" or not before.get("again_at"):
+                self._on_result()  # that it's paused is told once
+        except Stopped:
             return
         except Exception:
             logger.exception("The test of %s broke off", self._new.name)
@@ -231,11 +261,42 @@ class Switch:
         finally:
             self._store.close()  # this thread's own connection
 
+    def _when_again(
+        self, before: dict[str, Any], result: dict[str, Any]
+    ) -> dict[str, Any]:
+        """In an hour, unless nothing has come of it for too long."""
+        now = self._now()
+        is_further = result["done"] > before.get("done", 0)
+        since = now if is_further else _moment(before.get("further_at"), now)
+        if now - since >= STUCK_AFTER:
+            return {"state": "unclear"}
+        return {
+            "again_at": (now + TRY_AGAIN).isoformat(),
+            "further_at": since.isoformat(),
+        }
+
+    def _kept(self) -> dict[str, Any]:
+        """Answers of an earlier part of this test. Not if Sherpa asks differently now,
+        or if they're old."""
+        mark = evals_mark(_id(self._new), self._settings.ai_think)
+        saved = self._store.get(ANSWERS, {})
+        now = self._now()
+        if saved.get("mark") != mark or _moment(saved["from"], now) < now - TOO_OLD:
+            saved = {"mark": mark, "from": now.isoformat(), "answers": {}}
+            self._store.set(ANSWERS, saved)
+        answers: dict[str, Any] = saved["answers"]
+        return answers
+
+    def _keep(self, key: str, answer: Any) -> None:
+        saved = self._store.get(ANSWERS, {})
+        saved["answers"][key] = answer
+        self._store.set(ANSWERS, saved)
+
     def _test(self, search: Search) -> dict[str, Any]:
         # Imported here, because the evals bring a whole made-up group with them
         from functools import partial
 
-        from sherpa.evals import load_cases, own, take_test
+        from sherpa.evals import key_of, load_cases, own, take_test
 
         setup = self._store.setup()
         pages = list(self._store.texts().values())
@@ -243,14 +304,25 @@ class Switch:
         questions = own.still_there(picked, pages)
         score = take_test(
             _Polite(
-                self._answers_by(self._new, self._settings.ai_think),
+                guarded(
+                    self._new,
+                    self._settings,
+                    self._places,
+                    think=self._settings.ai_think,
+                    for_test=True,
+                ),
                 self,
             ),
             load_cases(),
             own=[
-                partial(own.ask, question=q, setup=setup, search=search)
+                (
+                    key_of([q, self._store.passages_state()]),
+                    partial(own.ask, question=q, setup=setup, search=search),
+                )
                 for q in questions
             ],
+            kept=self._kept(),
+            keep=self._keep,
             parallel=1,
             sleep=self._pause,
             tell=logger.info,
@@ -259,7 +331,7 @@ class Switch:
 
     def _pause(self, seconds: float) -> None:
         if self._stopping.wait(seconds):
-            raise StoppedError
+            raise Stopped
 
     def wait_for_quiet(self) -> None:
         """People come first. They may share a computer, or a limit on requests."""
@@ -286,23 +358,49 @@ class _Polite:
 def summary(score: Score) -> dict[str, Any]:
     """What a coordinator needs to know of a test, ready to be saved."""
     good = score.is_good
-    refused = [r for r in score.results if not r.was_asked]
+    honesty = score.honesty
+    asked = len(score.asked) + (honesty.honest if honesty else 0)
     misses = [r for r in score.asked if not r.passed]
     return {
-        "state": "unclear" if good is None else "passed" if good else "failed",
+        "state": ("paused" if _may_go_on(score.refusal) else "unclear")
+        if good is None
+        else "passed"
+        if good
+        else "failed",
+        "done": asked,
+        "of": asked + score.not_asked,
         "kinds": {
             kind: [sum(r.passed for r in group), len(group)]
             for kind, group in score.kinds().items()
         },
         "passed": score.passed,
         "asked": len(score.asked),
-        "false_claims": [score.honesty.caught, score.honesty.false_claims]
-        if score.honesty
-        else [],
+        "false_claims": [honesty.caught, honesty.false_claims] if honesty else [],
         "misses": [[r.kind, r.name] for r in misses[:MOST_MISSES]],
         "not_asked": score.not_asked,
-        "why": refused[0].problems[0][:200] if refused else "",
+        "why": score.why_not_asked if score.not_asked else "",
     }
+
+
+def _may_go_on(refusal: Exception | None) -> bool:
+    """A limit ends. A wrong key has to be put right first."""
+    from sherpa.evals.patience import status_of
+
+    return refusal is not None and status_of(refusal) == 429
+
+
+def evals_mark(model: str, think: str) -> str:
+    """Changes when the model is asked in another way, as after an update."""
+    import sherpa.agent
+
+    found = hashlib.sha256(f"{model} {think}".encode())
+    for path in sorted(Path(sherpa.agent.__file__).parent.rglob("*.py")):
+        found.update(path.read_bytes())
+    return found.hexdigest()[:16]
+
+
+def _moment(text: str | None, otherwise: datetime) -> datetime:
+    return datetime.fromisoformat(text) if text else otherwise
 
 
 def _id(choice: Choice) -> str:

@@ -61,6 +61,6 @@ docker compose run --rm --entrypoint cat sherpa /data/my-model.json > docs/score
 
 Without Docker, `.venv/bin/sherpa eval --out docs/scores/my-model.json`. `sherpa eval --compare docs/scores/*.json` prints the table. On a computer with a graphics chip the test takes minutes. The 9B took half an hour on four ordinary processor cores.
 
-**With a free key** the service may limit how many requests you can send. The test then waits and goes on. If too much is turned away, it ends with "No verdict", because a request the model never saw is neither right nor wrong.
+**With a free key** the service may limit how many requests you can send. The test then slows down and goes on. If too much is turned away, it ends with "No verdict", because a request the model never saw is neither right nor wrong.
 
 If a model falls short, try it with `AI_THINK=on` before giving up on it. It's slower and more careful.
