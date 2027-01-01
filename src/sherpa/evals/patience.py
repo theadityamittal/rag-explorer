@@ -67,6 +67,14 @@ def is_unanswered(error: Exception | None) -> bool:
     )
 
 
+def will_pass(error: Exception | None) -> bool:
+    """A limit ends, and so does an outage. A wrong key has to be put right first."""
+    if error is None or not is_unanswered(error):
+        return False
+    status = status_of(error)
+    return status == 429 or status >= 500 or not status
+
+
 class Patient:
     """A model that waits out a limit on requests. All threads wait together."""
 
@@ -88,12 +96,13 @@ class Patient:
         self._let_through: deque[float] = deque()  # in the last minute
         self._refused_since: float | None = None
         self._gave_up: Exception | None = None
+        self._unanswered: Exception | None = None
         self._mine = threading.local()
 
     @property
-    def gave_up(self) -> Exception | None:
-        """The refusal after which it stopped asking."""
-        return self._gave_up
+    def refusal(self) -> Exception | None:
+        """Why something stayed unanswered, if anything did."""
+        return self._gave_up or self._unanswered
 
     def waited(self) -> float:
         """How long this thread has waited so far, to leave out of its timings."""
@@ -113,12 +122,11 @@ class Patient:
                 status = status_of(e)
                 if status == 429:
                     self._refused(e)
-                elif is_unanswered(e) and (status >= 500 or not status):
-                    seconds = next(hiccups, None)
-                    if seconds is None:
-                        raise
+                elif will_pass(e) and (seconds := next(hiccups, None)):
                     self._pause(seconds)
                 else:
+                    if is_unanswered(e):
+                        self._left(e)
                     raise
                 self._mine.seconds = self.waited() + self._now() - started
                 continue
@@ -126,6 +134,16 @@ class Patient:
                 self._refused_since = None
                 self._let_through.append(started)
             return reply
+
+    def _left(self, error: Exception) -> None:
+        """Leave a question unanswered, and all of them if nothing gets an answer."""
+        now = self._now()
+        with self._lock:
+            self._unanswered = error
+            if self._refused_since is None:
+                self._refused_since = now
+            if now - self._refused_since >= GIVE_UP_AFTER:
+                self._gave_up = error
 
     def _pause(self, seconds: float) -> None:
         self._sleep(seconds)

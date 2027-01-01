@@ -357,12 +357,14 @@ class _Polite:
 
 def summary(score: Score) -> dict[str, Any]:
     """What a coordinator needs to know of a test, ready to be saved."""
+    from sherpa.evals.patience import will_pass
+
     good = score.is_good
     honesty = score.honesty
     asked = len(score.asked) + (honesty.honest if honesty else 0)
     misses = [r for r in score.asked if not r.passed]
     return {
-        "state": ("paused" if _may_go_on(score.refusal) else "unclear")
+        "state": ("paused" if will_pass(score.refusal) else "unclear")
         if good is None
         else "passed"
         if good
@@ -380,13 +382,6 @@ def summary(score: Score) -> dict[str, Any]:
         "not_asked": score.not_asked,
         "why": score.why_not_asked if score.not_asked else "",
     }
-
-
-def _may_go_on(refusal: Exception | None) -> bool:
-    """A limit ends. A wrong key has to be put right first."""
-    from sherpa.evals.patience import status_of
-
-    return refusal is not None and status_of(refusal) == 429
 
 
 def evals_mark(model: str, think: str) -> str:

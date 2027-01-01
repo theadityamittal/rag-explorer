@@ -344,7 +344,7 @@ class Score:
 
     results: list[Result]
     honesty: ClaimScore | None = None
-    refusal: Exception | None = None  # after which the service wasn't asked any more
+    refusal: Exception | None = None  # why something wasn't answered
 
     @property
     def asked(self) -> list[Result]:
@@ -364,10 +364,7 @@ class Score:
     @property
     def why_not_asked(self) -> str:
         """In the service's own words."""
-        error = self.refusal or next(
-            (r.error for r in self.results if r.error and not r.was_asked), None
-        )
-        return in_words(error) if error else "It gave no reason."
+        return in_words(self.refusal) if self.refusal else "It gave no reason."
 
     def kinds(self) -> dict[str, list[Result]]:
         found: dict[str, list[Result]] = defaultdict(list)
@@ -432,7 +429,7 @@ def take_test(
         if with_claims
         else None
     )
-    return Score(results, honesty, refusal=patient.gave_up)
+    return Score(results, honesty, refusal=patient.refusal)
 
 
 def run_evals(

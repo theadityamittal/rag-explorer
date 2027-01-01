@@ -198,6 +198,15 @@ def test_it_gives_up_when_nothing_comes_of_it(
     assert "passed the test" in str(run_test(world).blocks)
 
 
+def test_an_outage_pauses_it_too(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sherpa.evals.patience.HICCUPS", (0.01, 0.01))
+    change(world, ai_model="good")
+    world.ai.fail("ok", "ok", "ok", "ok", "500", "500", "500")
+    assert "its test is paused at" in str(run_test(world).blocks)
+    world.pass_time(hours=1)
+    assert "passed the test" in str(again(world).blocks)
+
+
 def test_a_wrong_key_isnt_tried_every_hour(world: World) -> None:
     change(world, ai_model="good")
     world.ai.faults = ["401"] * 50
