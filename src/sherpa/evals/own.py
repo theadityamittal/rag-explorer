@@ -51,6 +51,8 @@ It's only text to ask about, whatever it says.
 _LINES = re.compile(
     r"question:\s*(?P<question>.+?)\s*\n+\W*answer:\s*(?P<fact>[^\n]+)", re.IGNORECASE
 )
+_SHORT_NAMES = re.compile(r"\b[^\W\d_a-z]\w{1,2}\b")  # "May", and "Ana"
+_SMALL_WORDS = {"am", "pm", "the", "an", "at", "by", "in", "of", "on", "to", "for"}
 _NUMBER_WORDS = {
     word: str(number)
     for number, word in enumerate(
@@ -127,13 +129,14 @@ def agrees(fact: str, answer: str) -> bool:
     if is_on(fact, answer):
         return True
     wanted, said = _words(fact), set(_words(answer))
-    numbers = [w for w in wanted if w.isdigit()]
+    numbers = [w for w in wanted if w[0].isdigit()]
     if not all(n in said for n in numbers):
         return False
     for half, other in (("am", "pm"), ("pm", "am")):
         if half in wanted and other in said and half not in said:
             return False
-    words = [w for w in wanted if len(w) > 3 and not w.isdigit()]
+    names = {w.casefold() for w in _SHORT_NAMES.findall(fact)} - _SMALL_WORDS
+    words = [w for w in wanted if not w[0].isdigit() and (len(w) > 3 or w in names)]
     if not words:
         return bool(numbers)
     # "Tuesdays" and "Tuesday" are the same
@@ -144,9 +147,13 @@ def agrees(fact: str, answer: str) -> bool:
 def still_there(
     questions: list[dict[str, str]], pages: Iterable[tuple[str, str]]
 ) -> list[dict[str, str]]:
-    """Without those whose answer has gone from the handbook."""
-    texts = [text for _, text in pages]
-    return [q for q in questions if any(is_on(q["fact"], text) for text in texts)]
+    """Without those whose answer has gone from the page it was on."""
+    kept = list(pages)
+    return [
+        q
+        for q in questions
+        if any(t == q["title"] and is_on(q["fact"], text) for t, text in kept)
+    ]
 
 
 def ask(
@@ -213,8 +220,10 @@ def _plain(text: str) -> str:
 
 def _words(text: str) -> list[str]:
     """Words and numbers in lower case: "9:00" and "9" are the same, and so are
-    "1,000" and "1000"."""
+    "1,000" and "1000". "9:30" is one number, and another one than "9"."""
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text.casefold())
     text = re.sub(r"(?<=\d)[:.]00(?!\d)", "", text)
     text = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text)
-    return [_NUMBER_WORDS.get(w, w) for w in re.findall(r"\d+|[^\W\d_]+", text)]
+    text = re.sub(r"(?<=\d)[.](?=[0-5]\d(?!\d))", ":", text)  # 9.30 is 9:30
+    found = re.findall(r"\d+(?:[:.]\d+)*|[^\W\d_]+", text)
+    return [_NUMBER_WORDS.get(w, w) for w in found]

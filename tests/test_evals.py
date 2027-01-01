@@ -11,13 +11,15 @@ import pytest
 
 from sherpa import evals
 from sherpa.agent import claims
-from sherpa.ai import Reply
+from sherpa.ai import AIError, Reply
+from sherpa.ai.ollama import Ollama
 from sherpa.evals.patience import (
     GIVE_UP_AFTER,
     WAIT,
     Patient,
     in_words,
     is_unanswered,
+    will_pass,
 )
 
 if TYPE_CHECKING:
@@ -126,6 +128,39 @@ def test_after_a_refusal_it_slows_down_to_what_went_through() -> None:
         patient.reply([], [])
     assert clock.slept[0] == 61, "a minute after the first one"
     assert all(4 < s < 5 for s in clock.slept[1:]), "15 a minute is one in four seconds"
+
+
+def test_a_wait_that_gets_longer_holds_for_everyone() -> None:
+    """One thread has taken its turn, and then another one is refused."""
+    clock = Clock()
+    model = Limited()
+    patient = clock.around(model)
+    patient._gap = 30.0
+    patient.reply([], [])
+    started = clock.time
+
+    def sleep(seconds: float) -> None:
+        if not clock.slept:
+            clock.time += 5
+            patient._refused(refused(after="90"))
+            seconds -= 5
+        clock.sleep(seconds)
+
+    patient._sleep = sleep
+    patient.reply([], [])
+    assert clock.time >= started + 5 + 90
+
+
+def test_ollama_being_closed_isnt_the_models_fault() -> None:
+    closed = Ollama(
+        name="ollama/m", model="m", base_url="http://127.0.0.1:9", timeout=5, context=99
+    )
+    with pytest.raises(AIError) as raised:
+        closed.reply([{"role": "user", "content": "Hi"}], [])
+    assert is_unanswered(raised.value) and will_pass(raised.value)
+    missing = AIError("It doesn't have that model", status_code=404)
+    assert is_unanswered(missing) and not will_pass(missing)
+    assert not is_unanswered(AIError("the model took too long to answer"))
 
 
 def test_an_error_of_the_service_gets_two_more_tries() -> None:

@@ -822,6 +822,8 @@ class Jobs:
 
     def do_model_tested(self, job: Job) -> None:
         """Tell a coordinator how the new model did, and what happens now."""
+        from sherpa.evals import OWN
+
         switch, trial = self._s.switch, self._s.switch.trial()
         if trial.get("state") not in ("passed", "failed", "paused", "unclear"):
             return  # the settings have changed again
@@ -833,7 +835,8 @@ class Jobs:
                 trial,
                 in_use=switch.in_use,
                 is_kept=switch.is_kept,
-                has_questions=bool(self._store.get(QUESTIONS)),
+                has_questions=bool(self._store.get(QUESTIONS))
+                or OWN in trial.get("kinds", {}),
             ),
         )
 

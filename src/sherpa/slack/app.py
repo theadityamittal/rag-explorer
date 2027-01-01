@@ -270,11 +270,12 @@ def build_app(
         ack()
         if not _is_allowed(jobs, body):
             return
-        name, user_id = body["actions"][0]["value"], body["user"]["id"]
-        is_done = services.switch.use_anyway(name)
+        which, user_id = body["actions"][0]["value"], body["user"]["id"]
+        name = services.switch.new_name
+        is_done = services.switch.use_anyway(which)
         jobs.show_home(user_id)
         confirm(
-            key=f"use:{name}:{_moment(body)}",
+            key=f"use:{which}:{_moment(body)}",
             channel=slack.open_dm(user_id),
             text=f"All right, I use {name} from now on."
             if is_done

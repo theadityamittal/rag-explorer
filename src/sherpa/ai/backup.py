@@ -55,7 +55,7 @@ class WithBackup:
         except UnreadableCallError:
             raise  # it's up and running, and the next try will most likely do
         except Exception as e:
-            if not allowed:
+            if not self._is_allowed():  # now, because the first may have taken long
                 raise
             logger.warning("The first AI model failed, using the backup: %s", e)
             with self._lock:

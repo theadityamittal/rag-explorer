@@ -15,6 +15,7 @@ import hashlib
 import logging
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -48,7 +49,7 @@ MOST_MISSES = 12  # shown to a coordinator
 
 
 class Stopped(BaseException):  # noqa: N818
-    """Sherpa is stopping, so the test goes on next time.
+    """Sherpa is stopping, so the test goes on next time. Or nobody wants it any more.
 
     Not an ``Exception``, because those count as a wrong answer of the model.
     """
@@ -72,6 +73,8 @@ class Switch:
         self._now = now
         self._on_result = on_result
         self._lock = threading.Lock()
+        # A coordinator and the test may both want to change how it stands
+        self._deciding = threading.RLock()
         self._answering = 0
         self._last_answer = 0.0
         self._stopping = threading.Event()
@@ -179,24 +182,26 @@ class Switch:
             self._old = None
         self._show_places()
 
-    def use_anyway(self, name: str) -> bool:
+    def use_anyway(self, which: str) -> bool:
         """A coordinator's choice. False if it's not the model in the settings now."""
-        if name != self._new.name:
+        if which != _id(self._new):
             return False
-        if self.is_kept:
-            # In this order, so that a stop in between only means another test
-            result = self.trial()
-            self.use_new()
-            self._store.set(TRIAL, {**result, "state": "chosen"})
+        with self._deciding:
+            if self.is_kept:
+                # In this order, so that a stop in between only means another test
+                result = self.trial()
+                self.use_new()
+                self._store.set(TRIAL, {**result, "state": "chosen"})
         return True
 
     def test_again(self) -> None:
         """A whole new test, or the rest of one that isn't finished."""
-        state = self.trial().get("state")
-        if state not in (*ON_TRIAL, "unclear"):
-            self._store.set(ANSWERS, {})
-        if state != "waiting":
-            self._ask_for_test(instead_of=self._old.name if self._old else "")
+        with self._deciding:
+            state = self.trial().get("state")
+            if state not in (*ON_TRIAL, "unclear"):
+                self._store.set(ANSWERS, {})
+            if state != "waiting":
+                self._ask_for_test(instead_of=self._old.name if self._old else "")
 
     def _ask_for_test(self, *, instead_of: str) -> None:
         self._store.set(
@@ -206,6 +211,7 @@ class Switch:
                 "name": self._new.name,
                 "state": "waiting",
                 "instead_of": instead_of,
+                "run": uuid.uuid4().hex,
             },
         )
 
@@ -235,31 +241,43 @@ class Switch:
             self._thread.join(timeout=5)
 
     def _run(self, search: Search) -> None:
+        before = self.trial()
         try:
             logger.info("Testing %s", self._new.name)
-            before = self.trial()
-            result = self._test(search)
-            if self.trial().get("state") == "chosen":
-                return  # a coordinator didn't wait for the result
+            result = self._test(search, before)
             if result["state"] == "paused":
                 result |= self._when_again(before, result)
-            logger.info("The test of %s: %s", self._new.name, result["state"])
-            if result["state"] == "passed":
-                self.use_new()  # first, so that a stop in between means another test
-            self._store.set(TRIAL, {**before, **result})
-            if result["state"] not in (*ON_TRIAL, "unclear"):
-                self._store.set(ANSWERS, {})
-            if result["state"] != "paused" or not before.get("again_at"):
-                self._on_result()  # that it's paused is told once
         except Stopped:
-            return
+            result = {}
         except Exception:
             logger.exception("The test of %s broke off", self._new.name)
-            broken = {"state": "unclear", "not_asked": 0, "why": "An error of my own."}
-            self._store.set(TRIAL, {**self.trial(), **broken})
-            self._on_result()
+            result = {"state": "unclear", "not_asked": 0, "why": "An error of my own."}
+        try:
+            if result and self._settle(before, result):
+                logger.info("The test of %s: %s", self._new.name, result["state"])
+                if result["state"] != "paused" or not before.get("again_at"):
+                    self._on_result()  # that it's paused is told once
+        except Exception:
+            logger.exception("The result for %s isn't saved yet", self._new.name)
         finally:
             self._store.close()  # this thread's own connection
+
+    def _is_wanted(self, test: dict[str, Any]) -> bool:
+        """Not once a coordinator has chosen, or asked for a new test."""
+        now = self.trial()
+        return now.get("run") == test.get("run") and now.get("state") in ON_TRIAL
+
+    def _settle(self, test: dict[str, Any], result: dict[str, Any]) -> bool:
+        """Act on a result, unless nobody waits for it any more."""
+        with self._deciding:
+            if not self._is_wanted(test):
+                return False
+            if result["state"] == "passed":
+                self.use_new()  # first, so that a stop in between means another test
+            self._store.set(TRIAL, {**test, **result})
+            if result["state"] not in (*ON_TRIAL, "unclear"):
+                self._store.set(ANSWERS, {})
+            return True
 
     def _when_again(
         self, before: dict[str, Any], result: dict[str, Any]
@@ -287,12 +305,15 @@ class Switch:
         answers: dict[str, Any] = saved["answers"]
         return answers
 
-    def _keep(self, key: str, answer: Any) -> None:
-        saved = self._store.get(ANSWERS, {})
-        saved["answers"][key] = answer
-        self._store.set(ANSWERS, saved)
+    def _keep(self, test: dict[str, Any], key: str, answer: Any) -> None:
+        with self._deciding:
+            if not self._is_wanted(test):
+                raise Stopped
+            saved = self._store.get(ANSWERS, {})
+            saved["answers"][key] = answer
+            self._store.set(ANSWERS, saved)
 
-    def _test(self, search: Search) -> dict[str, Any]:
+    def _test(self, search: Search, test: dict[str, Any]) -> dict[str, Any]:
         # Imported here, because the evals bring a whole made-up group with them
         from functools import partial
 
@@ -322,7 +343,7 @@ class Switch:
                 for q in questions
             ],
             kept=self._kept(),
-            keep=self._keep,
+            keep=partial(self._keep, test),
             parallel=1,
             sleep=self._pause,
             tell=logger.info,

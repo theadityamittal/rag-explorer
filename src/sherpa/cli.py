@@ -252,7 +252,8 @@ def _terminal(folder: Path, model: Model) -> Any:
         places=places,
         search=Search(store),
         plugins=Plugins(store),
-        switch=Switch(Settings(ai_provider="ollama"), store, places),  # never asked
+        # Never asked, and its place mustn't count as one that messages go to
+        switch=Switch(Settings(ai_provider="ollama"), store, Places(store, [])),
         now=utc_now,
     )
     worker = Worker(store, Jobs(services))

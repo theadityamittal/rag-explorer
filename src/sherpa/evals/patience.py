@@ -63,6 +63,7 @@ def is_unanswered(error: Exception | None) -> bool:
         or status >= 500
         # Nothing listens there. A timeout is different: the model was too slow
         or isinstance(error, ConnectionError | httpx.ConnectError)
+        or isinstance(error.__cause__, httpx.ConnectError)  # as Ollama's is
         or type(error).__name__ == "APIConnectionError"
     )
 
@@ -91,7 +92,8 @@ class Patient:
         self._sleep = sleep
         self._now = now
         self._lock = threading.Lock()
-        self._until = 0.0
+        self._next = 0.0  # when the next request has its turn
+        self._rest_until = 0.0  # which the service asked for
         self._gap = 0.0  # between two requests
         self._let_through: deque[float] = deque()  # in the last minute
         self._refused_since: float | None = None
@@ -150,18 +152,21 @@ class Patient:
 
     def _wait(self) -> None:
         """Take a turn. Each one is a gap after the one before."""
-        with self._lock:
-            if self._gave_up:
-                raise self._gave_up
-            turn = max(self._until, self._now())
-            self._until = turn + self._gap
-            left = turn - self._now()
-        if left > 0:
-            self._pause(left)
-            self._mine.seconds = self.waited() + left
+        while True:
             with self._lock:
                 if self._gave_up:
                     raise self._gave_up
+                now = self._now()
+                turn = max(self._next, self._rest_until, now)
+                self._next = turn + self._gap
+            if turn <= now:
+                return
+            self._pause(turn - now)
+            self._mine.seconds = self.waited() + turn - now
+            with self._lock:
+                # Another thread may have been refused meanwhile
+                if not self._gave_up and self._rest_until <= turn:
+                    return
 
     def _refused(self, error: Exception) -> None:
         said = what_it_said(error)
@@ -172,7 +177,9 @@ class Patient:
             if _DAILY.search(said) or now - self._refused_since >= GIVE_UP_AFTER:
                 self._gave_up = error
                 return
-            if self._until > now + self._gap:  # another thread has just set the wait
+            if self._rest_until > now:  # another thread has just set the wait
+                longer = now + min(_asked_for(error, said), LONGEST_WAIT)
+                self._rest_until = max(self._rest_until, longer)
                 return
             while self._let_through and self._let_through[0] < now - MINUTE:
                 self._let_through.popleft()
@@ -183,7 +190,8 @@ class Patient:
             burst = MINUTE - (now - self._let_through[0]) if self._let_through else 0
             seconds = _asked_for(error, said) or max(WAIT, burst + 1)
             seconds = min(seconds, LONGEST_WAIT)
-            self._until = now + seconds
+            self._rest_until = now + seconds
+            self._next = 0.0  # all who wait take a new turn
         self._tell(
             f"(the service limits requests, waiting {seconds:.0f} seconds, then "
             f"{self._gap:.0f} seconds between two)"

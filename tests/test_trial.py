@@ -13,6 +13,7 @@ from sherpa.ai import Reply, first_choice
 from sherpa.evals import own
 from sherpa.places import AI, NEXT
 from sherpa.settings import Settings
+from sherpa.slack import views
 from sherpa.trial import IN_USE, QUESTIONS
 from tests.simulator.ai import say
 from tests.simulator.world import COORDINATOR, World, elsewhere
@@ -223,6 +224,42 @@ def test_going_back_ends_the_trial(world: World) -> None:
     assert uses(world) == {AI: "old"}
 
 
+def test_an_old_button_isnt_for_the_same_name_elsewhere(world: World) -> None:
+    change(world, ai_model="bad")
+    told = run_test(world)
+    change(world, ai_model="bad", ai_base_url=elsewhere(world.ai))
+    world.slack.press(COORDINATOR, "use_model", message=told)
+    world.settle()
+    assert world.sherpa.switch.is_kept
+
+
+def test_a_choice_during_the_test_stands(world: World) -> None:
+    change(world, ai_model="bad")
+    switch = world.sherpa.switch
+    before = switch.trial()
+    assert switch.use_anyway(before["id"])
+    assert not switch._settle(before, {"state": "failed"})
+    assert switch.trial()["state"] == "chosen"
+
+
+def test_a_new_test_ends_the_one_thats_running(world: World) -> None:
+    change(world, ai_model="good")
+    switch = world.sherpa.switch
+
+    def impatient(request: dict[str, Any]) -> dict[str, Any]:
+        world.ai.brain = brain
+        switch.use_anyway(switch.trial()["id"])
+        switch.test_again()
+        return brain(request)
+
+    world.ai.brain = impatient
+    minute(world)
+    assert switch._thread
+    switch._thread.join(timeout=30)
+    assert switch.trial()["state"] == "waiting", "the old one left no result"
+    assert "passed the test" in str(run_test(world).blocks)
+
+
 def test_if_the_old_one_is_down_the_new_one_answers(world: World) -> None:
     store = world.sherpa.store
     saved = store.get(IN_USE)
@@ -363,10 +400,45 @@ def test_a_coordinator_picks_questions_from_the_handbook(world: World) -> None:
     assert world.sherpa.store.get(QUESTIONS) == []
 
 
+def test_every_suggested_question_can_be_read() -> None:
+    found = [{"question": f"{n} " + "&" * 190 + "?", "fact": "x"} for n in range(8)]
+    shown = str(views.suggested_questions(1, found))
+    assert all(f"{n}. {n - 1} " in shown for n in range(1, 9))
+    assert shown.count("&amp;?\\n") == 8, "none is cut off"
+
+
+def test_clearing_the_questions_doesnt_change_what_was_tested(world: World) -> None:
+    question = {"question": "Where?", "fact": "the library's lot", "title": "Visit us"}
+    world.sherpa.store.set(QUESTIONS, [question])
+    change(world, ai_model="good")
+
+    def clears(request: dict[str, Any]) -> dict[str, Any]:
+        world.sherpa.store.set(QUESTIONS, [])
+        return brain(request)
+
+    world.ai.brain = clears
+    told = str(run_test(world).blocks)
+    assert "of 1: your own handbook" in told
+    assert "None of this was about your own handbook" not in told
+
+
+def test_a_question_goes_with_its_page() -> None:
+    question = {"question": "When?", "fact": "9:00 AM", "title": "Shifts"}
+    page, other = ("Shifts", "We start at 9 AM."), ("Office", "Open from 9 AM.")
+    assert own.still_there([question], [page, other]) == [question]
+    assert own.still_there([question], [other]) == []
+
+
 def test_a_wrong_answer_about_the_own_handbook_fails_it(world: World) -> None:
     world.sherpa.store.set(
         QUESTIONS,
-        [{"question": "Where is the lot?", "fact": "the library's lot", "title": "x"}],
+        [
+            {
+                "question": "Where is the lot?",
+                "fact": "the library's lot",
+                "title": "Visit us",
+            }
+        ],
     )
     change(world, ai_model="good")
     told = str(run_test(world).blocks)
@@ -391,6 +463,11 @@ def test_a_wrong_answer_about_the_own_handbook_fails_it(world: World) -> None:
         ("Tuesdays at 6", "On a Tuesday at 6.", True),
         ("Tuesdays at 6", "Thursdays at 6.", False),
         ("art", "The party starts soon.", False),
+        ("9:00 AM", "We open at 9:30 AM.", False),
+        ("9:30", "From 9.30 on.", True),
+        ("May 3", "It's on June 3.", False),
+        ("May 3", "It's on May 3rd.", True),
+        ("The 12", "It's 12.", True),
         ("午前9時", "開始は午前9時です。", True),
     ],
 )

@@ -338,7 +338,7 @@ def _after_test(trial: dict[str, Any], *, is_kept: bool) -> list[Block]:
     anyway = _button(
         "Use it anyway",
         "use_model",
-        value=trial["name"],
+        value=trial["id"],
         confirm=(
             "Use it anyway?",
             "Volunteers get its answers from the next message on.",
@@ -351,10 +351,10 @@ def _after_test(trial: dict[str, Any], *, is_kept: bool) -> list[Block]:
 
 def suggested_questions(job_id: int, found: list[dict[str, str]]) -> list[Block]:
     """Questions from the handbook. Slack cuts a box's words, so they stand above."""
-    listed = "\n".join(
-        f"{n}. {escape(q['question'])}\n      _{escape(q['fact'])}_"
+    listed = [  # each on its own, because Slack cuts a long text
+        text(f"{n}. {escape(q['question'])}\n      _{escape(q['fact'])}_")
         for n, q in enumerate(found, 1)
-    )
+    ]
     boxes = [
         {"text": {"type": "plain_text", "text": str(n)}, "value": str(n - 1)}
         for n in range(1, len(found) + 1)
@@ -364,7 +364,7 @@ def suggested_questions(job_id: int, found: list[dict[str, str]]) -> list[Block]
             "I found these in your handbook. A new AI model has to get at least four "
             "in five of the ones you pick right before I use it. Is the answer under each one correct?"
         ),
-        text(listed),
+        *listed,
         {
             "type": "actions",
             "block_id": "questions",

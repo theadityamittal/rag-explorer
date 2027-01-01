@@ -97,18 +97,22 @@ class Ollama:
         try:
             answer: dict[str, Any] = response.json()
         except ValueError as e:
-            raise AIError(f"Ollama answered with error {response.status_code}") from e
+            raise AIError(
+                f"Ollama answered with error {response.status_code}",
+                status_code=response.status_code,
+            ) from e
         if response.status_code == 404:
             raise AIError(
-                f"Ollama doesn't have {self._model} yet. Run: ollama pull {self._model}"
+                f"Ollama doesn't have {self._model} yet. Run: ollama pull {self._model}",
+                status_code=404,
             )
         if response.is_error or "message" not in answer:
             problem = str(answer.get("error", response.status_code))
             # "invalid Inkling2 tool call: ...", "error parsing tool call: ..."
             is_bad_call = "tool call" in problem.lower()
-            raise (UnreadableCallError if is_bad_call else AIError)(
-                f"Ollama said: {problem}"
-            )
+            if is_bad_call:  # the model's own mistake, so without the status
+                raise UnreadableCallError(f"Ollama said: {problem}")
+            raise AIError(f"Ollama said: {problem}", status_code=response.status_code)
         return answer
 
 
